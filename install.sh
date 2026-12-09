@@ -71,6 +71,8 @@ done
 install -d -m 755 /etc/linux-sec-suite
 [[ -f /etc/linux-sec-suite/usb-whitelist.conf ]] || echo "# Trusted USB devices (VID:PID # Description)" > /etc/linux-sec-suite/usb-whitelist.conf
 install -m 644 "$SUITE_DIR/udev/99-usb-guard.rules" /etc/udev/rules.d/
+install -d -m 755 /etc/polkit-1/rules.d
+install -m 644 "$SUITE_DIR/polkit/49-linux-sec-suite.rules" /etc/polkit-1/rules.d/
 install -m 644 "$SUITE_DIR"/systemd/system/* /etc/systemd/system/
 
 udevadm control --reload-rules
