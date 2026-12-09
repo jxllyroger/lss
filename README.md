@@ -1,10 +1,10 @@
 # Linux Security Suite
 
-A lightweight, event-driven desktop security suite and GTK3 Control Center built for minimal window managers and lightweight Linux desktops (Debian, Ubuntu, Fedora, and Arch Linux).
+A lightweight, event-driven desktop security suite and GTK3 Control Center built for Linux desktops and window managers (Debian, Ubuntu, Fedora, and Arch Linux).
 
 ## Features
 
-- **Unified GTK3 Alert Center (`trayalerts.py`):** Aggregates real-time security alerts, quarantine events, system updates, and `dunst` desktop notifications into a single system tray icon.
+- **Unified GTK3 Alert Center (`trayalerts.py`):** Aggregates real-time security alerts, quarantine events, system updates, and desktop notifications into a single system tray icon.
 - **GTK3 Security Control Center (`sec-center.py`):**
   - **Dashboard & Manual Scans:** View live status of all watchers/timers and trigger on-demand YARA sweeps, signature updates, or `rkhunter` checks.
   - **Firewall Manager (`UFW`):** Toggle UFW, switch between standard and strict outbound policies, and add/delete numbered rules via `pkexec`.
@@ -18,29 +18,28 @@ A lightweight, event-driven desktop security suite and GTK3 Control Center built
 
 ## Installation
 
-Clone or copy the `linux-sec-suite` directory to your machine and run the installer with `sudo` from your desktop user account:
+Clone or copy the repository to your machine and run the installer with `sudo` from your desktop user account:
 
 ```bash
-cd linux-sec-suite
+git clone https://github.com
+cd lss
 sudo ./install.sh
 ```
 
 ### Desktop Session Autostart
 
-If you use a standalone window manager (such as Openbox, i3, or Sway), add the following to your session autostart script:
+Add the tray alert applet to your desktop environment or window manager autostart:
 
 ```bash
-stalonetray &
-dunst &
 ~/.local/bin/trayalerts.py &
 ```
 
-*(Desktop environments like Xfce, MATE, or LXQt already provide a system tray, so only `dunst` and `~/.local/bin/trayalerts.py` are needed.)*
+*(Note: `trayalerts.py` uses standard GTK3 system tray and `libnotify` interfaces, so it works out of the box with Xfce, MATE, LXQt, GNOME/AppIndicator, KDE, or standalone panels/trays like `tint2`, `polybar`, `waybar`, or `stalonetray` paired with any notification daemon.)*
 
 ## Usage
 
 - **Alert Center:** Click the warning triangle icon in your system tray whenever unread alerts appear, or click **Security Center** inside the Alert Center window.
-- **Control Center CLI:** Launch `~/.local/bin/sec-center.py` directly from your terminal or application menu.
+- **Control Center Launcher:** Open **Security Control Center** from your application menu or run `~/.local/bin/sec-center.py`.
 - **Quarantined Files:** Isolated files are stored with `000` permissions in `~/.local/share/dl-guard-quarantine/`.
 
 ## Uninstallation
@@ -48,6 +47,6 @@ dunst &
 To stop all services/timers and remove installed scripts and unit files (while preserving your logs and quarantine directory):
 
 ```bash
-cd linux-sec-suite
+cd lss
 sudo ./uninstall.sh
 ```
