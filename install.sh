@@ -52,6 +52,9 @@ install -d -o "$TARGET_USER" -g "$TARGET_USER" \
     "$TARGET_HOME/.config/linux-sec-suite"
 
 install -m 755 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR"/bin/* "$TARGET_HOME/.local/bin/"
+install -d -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/.local/share/applications"
+sed "s|__HOME__|$TARGET_HOME|g" "$SUITE_DIR/desktop/sec-center.desktop" > "$TARGET_HOME/.local/share/applications/sec-center.desktop"
+chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.local/share/applications/sec-center.desktop"
 install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR/yara/local_guard.yar" "$TARGET_HOME/.local/share/yara/"
 install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR"/systemd/user/* "$TARGET_HOME/.config/systemd/user/"
 
