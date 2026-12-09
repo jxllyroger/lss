@@ -14,28 +14,22 @@ fi
 TARGET_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
 SUITE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Detect if a full desktop environment with its own panel/notifier is running
-HAS_FULL_DE=false
-if pgrep -x "xfce4-panel|mate-panel|lxqt-panel|gnome-shell|cinnamon|plasmashell" >/dev/null 2>&1; then
-    HAS_FULL_DE=true
-fi
-
-echo "[1/6] Installing dependencies..."
+echo "[1/6] Installing core security & GTK3 dependencies..."
 if command -v apt-get >/dev/null 2>&1; then
-    PKGS=(ufw yara rkhunter python3-gi gir1.2-gtk-3.0 python3-cairo libnotify-bin curl unzip p7zip-full file pkexec)
-    [[ "$HAS_FULL_DE" == "false" ]] && PKGS+=(dunst stalonetray)
     apt-get update -qq
-    apt-get install -y --no-install-recommends "${PKGS[@]}"
+    apt-get install -y --no-install-recommends \
+        ufw yara rkhunter python3-gi gir1.2-gtk-3.0 python3-cairo \
+        libnotify-bin curl unzip p7zip-full file pkexec
 elif command -v dnf >/dev/null 2>&1; then
-    PKGS=(ufw yara rkhunter python3-gobject gtk3 python3-cairo libnotify curl unzip p7zip file polkit)
-    [[ "$HAS_FULL_DE" == "false" ]] && PKGS+=(dunst stalonetray)
-    dnf install -y "${PKGS[@]}"
+    dnf install -y \
+        ufw yara rkhunter python3-gobject gtk3 python3-cairo \
+        libnotify curl unzip p7zip file polkit
 elif command -v pacman >/dev/null 2>&1; then
-    PKGS=(ufw yara rkhunter python-gobject gtk3 python-cairo libnotify curl unzip p7zip file polkit pacman-contrib)
-    [[ "$HAS_FULL_DE" == "false" ]] && PKGS+=(dunst stalonetray)
-    pacman -Sy --noconfirm --needed "${PKGS[@]}"
+    pacman -Sy --noconfirm --needed \
+        ufw yara rkhunter python-gobject gtk3 python-cairo \
+        libnotify curl unzip p7zip file polkit pacman-contrib
 else
-    echo "Unsupported package manager. Install ufw, yara, rkhunter, gtk3, python-gobject manually."
+    echo "Unsupported package manager. Install ufw, yara, rkhunter, gtk3, and python-gobject manually."
     exit 1
 fi
 
@@ -89,11 +83,5 @@ sudo -u "$TARGET_USER" XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user en
 
 echo ""
 echo "Installation complete!"
-if [[ "$HAS_FULL_DE" == "true" ]]; then
-    echo "Full desktop environment detected: add '~/.local/bin/trayalerts.py &' to your Session & Startup autostart."
-else
-    echo "Minimal WM detected: add these to your session autostart:"
-    echo "  stalonetray &"
-    echo "  dunst &"
-    echo "  ~/.local/bin/trayalerts.py &"
-fi
+echo "Add '~/.local/bin/trayalerts.py &' to your desktop session autostart."
+echo "(If using a minimal window manager without a panel or notification daemon, ensure a system tray and libnotify daemon are running.)"
