@@ -8,12 +8,7 @@ QUAR="$HOME/.local/share/dl-guard-quarantine"
 [[ -f "$RULES" ]] || exit 0
 mkdir -p "$(dirname "$LOG")" "$QUAR"
 
-find "$HOME" /tmp -xdev -mtime -7 -type f \
-    ! -path "$QUAR/*" \
-    ! -path "$HOME/.cache/*" \
-    ! -name "*.yar" \
-    ! -name "*.yara" \
-    ! -name "*.yarac" 2>/dev/null | while IFS= read -r f; do
+find "$HOME" /tmp -xdev -mtime -7 -type f ! -path "$QUAR/*" ! -path "$HOME/.cache/*" ! -name "*.yar" ! -name "*.yara" ! -name "*.yarac" 2>/dev/null | while IFS= read -r f; do
     hits=$(yara -C -w "$RULES" "$f" 2>/dev/null || true)
     if [[ -n "$hits" ]]; then
         echo "[$(date -Is)] ALERT YARA-SWEEP=($hits) FILE=$f" >> "$LOG"
