@@ -34,6 +34,8 @@ else
 fi
 
 echo "[2/6] Configuring UFW firewall..."
+systemctl disable --now firewalld 2>/dev/null || true
+systemctl enable --now ufw
 ufw default deny incoming
 ufw default allow outgoing
 ufw logging on
