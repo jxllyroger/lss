@@ -200,11 +200,18 @@ class SecCenter(Gtk.Window):
         self.notebook.append_page(box, Gtk.Label(label="Firewall (UFW)"))
 
     def load_ufw(self):
-        self.run_bg(
-            ["pkexec", "ufw", "status", "numbered"],
-            "UFW rules loaded.",
-            lambda _rc, out: self.ufw_view.get_buffer().set_text(out),
-        )
+        if subprocess.run(["sudo", "-n", "true"], stderr=subprocess.DEVNULL).returncode == 0:
+            self.run_bg(["sudo", "ufw", "status", "numbered"], "UFW rules loaded.",
+                        lambda _rc, out: self.ufw_view.get_buffer().set_text(out))
+        else:
+            tmp = "/tmp/lss_ufw_status.txt"
+            cmd = ["x-terminal-emulator", "-e", "bash", "-c", f"sudo ufw status numbered > {tmp} && chmod 600 {tmp}"]
+            def on_done(_rc, _out):
+                if os.path.exists(tmp):
+                    with open(tmp) as f:
+                        self.ufw_view.get_buffer().set_text(f.read())
+                    os.remove(tmp)
+            self.run_bg(cmd, "UFW rules loaded.", on_done)
 
     def add_ufw_rule(self, _btn):
         act = self.ufw_action.get_active_text()
@@ -223,9 +230,7 @@ class SecCenter(Gtk.Window):
         self.run_bg(["x-terminal-emulator", "-e", "sudo", "ufw", "--force", "delete", num], f"Deleted UFW rule #{num}", lambda *_: self.load_ufw())
 
     def apply_strict_outbound(self, _btn):
-        cmd = [
-            "pkexec",
-            "bash",
+        cmd = ["x-terminal-emulator", "-e", "sudo", "bash",
             "-c",
             "ufw default deny outgoing && ufw allow out 53 && ufw allow out 80/tcp && ufw allow out 443/tcp && ufw allow out 443/udp && ufw allow out 123/udp && ufw allow out 22/tcp",
         ]
