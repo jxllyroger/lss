@@ -14,25 +14,28 @@ fi
 TARGET_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
 SUITE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Detect if a full desktop environment with its own panel/notifier is running
+HAS_FULL_DE=false
+if pgrep -x "xfce4-panel|mate-panel|lxqt-panel|gnome-shell|cinnamon|plasmashell" >/dev/null 2>&1; then
+    HAS_FULL_DE=true
+fi
+
 echo "[1/6] Installing dependencies..."
 if command -v apt-get >/dev/null 2>&1; then
+    PKGS=(ufw yara rkhunter python3-gi gir1.2-gtk-3.0 python3-cairo libnotify-bin curl unzip p7zip-full file pkexec)
+    [[ "$HAS_FULL_DE" == "false" ]] && PKGS+=(dunst stalonetray)
     apt-get update -qq
-    apt-get install -y --no-install-recommends \
-        ufw yara rkhunter dunst stalonetray \
-        python3-gi gir1.2-gtk-3.0 python3-cairo \
-        libnotify-bin curl unzip p7zip-full file pkexec
+    apt-get install -y --no-install-recommends "${PKGS[@]}"
 elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y \
-        ufw yara rkhunter dunst stalonetray \
-        python3-gobject gtk3 python3-cairo \
-        libnotify curl unzip p7zip file polkit
+    PKGS=(ufw yara rkhunter python3-gobject gtk3 python3-cairo libnotify curl unzip p7zip file polkit)
+    [[ "$HAS_FULL_DE" == "false" ]] && PKGS+=(dunst stalonetray)
+    dnf install -y "${PKGS[@]}"
 elif command -v pacman >/dev/null 2>&1; then
-    pacman -Sy --noconfirm --needed \
-        ufw yara rkhunter dunst stalonetray \
-        python-gobject gtk3 python-cairo \
-        libnotify curl unzip p7zip file polkit pacman-contrib
+    PKGS=(ufw yara rkhunter python-gobject gtk3 python-cairo libnotify curl unzip p7zip file polkit pacman-contrib)
+    [[ "$HAS_FULL_DE" == "false" ]] && PKGS+=(dunst stalonetray)
+    pacman -Sy --noconfirm --needed "${PKGS[@]}"
 else
-    echo "Unsupported package manager. Install ufw, yara, rkhunter, dunst, gtk3, python-gobject manually."
+    echo "Unsupported package manager. Install ufw, yara, rkhunter, gtk3, python-gobject manually."
     exit 1
 fi
 
@@ -42,21 +45,22 @@ ufw default allow outgoing
 ufw logging on
 ufw --force enable
 
-echo "[3/6] Installing user scripts & YARA rules for $TARGET_USER..."
+echo "[3/6] Installing user scripts, desktop entry & YARA rules for $TARGET_USER..."
 install -d -o "$TARGET_USER" -g "$TARGET_USER" \
     "$TARGET_HOME/.local/bin" \
     "$TARGET_HOME/.local/share/yara" \
     "$TARGET_HOME/.local/share/dl-guard-quarantine" \
     "$TARGET_HOME/.local/state" \
+    "$TARGET_HOME/.local/share/applications" \
     "$TARGET_HOME/.config/systemd/user" \
     "$TARGET_HOME/.config/linux-sec-suite"
 
 install -m 755 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR"/bin/* "$TARGET_HOME/.local/bin/"
-install -d -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/.local/share/applications"
-sed "s|__HOME__|$TARGET_HOME|g" "$SUITE_DIR/desktop/sec-center.desktop" > "$TARGET_HOME/.local/share/applications/sec-center.desktop"
-chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.local/share/applications/sec-center.desktop"
 install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR/yara/local_guard.yar" "$TARGET_HOME/.local/share/yara/"
 install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR"/systemd/user/* "$TARGET_HOME/.config/systemd/user/"
+
+sed "s|__HOME__|$TARGET_HOME|g" "$SUITE_DIR/desktop/sec-center.desktop" > "$TARGET_HOME/.local/share/applications/sec-center.desktop"
+chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.local/share/applications/sec-center.desktop"
 
 echo "[4/6] Installing root watchers, udev rules, and system timers..."
 for s in "$SUITE_DIR"/sbin/*.sh; do
@@ -85,7 +89,11 @@ sudo -u "$TARGET_USER" XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user en
 
 echo ""
 echo "Installation complete!"
-echo "Add these to your desktop session autostart:"
-echo "  stalonetray &"
-echo "  dunst &"
-echo "  ~/.local/bin/trayalerts.py &"
+if [[ "$HAS_FULL_DE" == "true" ]]; then
+    echo "Full desktop environment detected: add '~/.local/bin/trayalerts.py &' to your Session & Startup autostart."
+else
+    echo "Minimal WM detected: add these to your session autostart:"
+    echo "  stalonetray &"
+    echo "  dunst &"
+    echo "  ~/.local/bin/trayalerts.py &"
+fi
