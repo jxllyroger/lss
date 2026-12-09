@@ -103,6 +103,8 @@ class SecCenter(Gtk.Window):
 
     def check_suite_update(self, _btn):
         def on_checked(rc, out):
+            if rc == 0:
+                self.set_status(out)
             if rc == 0 and out.startswith("UPDATE_AVAILABLE"):
                 dlg = Gtk.MessageDialog(
                     transient_for=self, flags=0,
