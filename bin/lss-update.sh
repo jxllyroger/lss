@@ -32,6 +32,10 @@ if [[ "$MODE" == "--apply" ]]; then
         rm -rf "$CACHE_REPO"
         git clone --depth 1 "$REPO_URL" "$CACHE_REPO"
     fi
-    x-terminal-emulator -e bash -c "sudo \"$CACHE_REPO/install.sh\"; echo \"\"; read -rp \"Done. Press Enter to close...\""
+    if sudo -n true 2>/dev/null; then
+        sudo "$CACHE_REPO/install.sh"
+    else
+        x-terminal-emulator -e bash -c "sudo \"$CACHE_REPO/install.sh\"; echo \"\"; read -rp \"Done. Press Enter to close...\""
+    fi
     echo "UPDATED to $REMOTE_VER"
 fi
