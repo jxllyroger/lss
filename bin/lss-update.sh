@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_URL="https://github.com"
-RAW_VER_URL="https://githubusercontent.com"
+REPO_URL="https://github.comjxllyroger/lss.git"
+RAW_VER_URL="https://githubusercontent.comjxllyroger/lss/main/VERSION"
 LOCAL_VER_FILE="$HOME/.config/linux-sec-suite/VERSION"
 CACHE_REPO="$HOME/.local/share/lss-repo"
 
