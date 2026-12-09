@@ -73,7 +73,10 @@ class TrayAlerts:
             data = json.loads(out).get("data", [[]])[0]
             seen = {(i["title"], i["body"]) for i in self.items}
             for m in data:
-                title = f"[{m['appname']['data']}] {m['summary']['data']}"
+                summary = m['summary']['data']
+                if summary.startswith("Download Guard:"):
+                    continue
+                title = f"[{m['appname']['data']}] {summary}"
                 body = m["body"]["data"].replace("\n", " ").strip()
                 if (title, body) not in seen:
                     self.items.append({
