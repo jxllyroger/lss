@@ -17,7 +17,6 @@ systemctl disable --now apt-tray-check.timer rkhunter-alert.timer sec-log-watch.
 
 rm -f /etc/systemd/system/{apt-tray-check.*,rkhunter-alert.*,sec-log-watch.*}
 rm -f /etc/udev/rules.d/99-usb-guard.rules
-rm -f /etc/polkit-1/rules.d/99-linux-sec-suite.rules
 rm -f /usr/local/sbin/{apt-tray-check.sh,rkhunter-tray-check.sh,sec-log-watch.sh,usb-guard-alert.sh}
 rm -f "$TARGET_HOME/.config/systemd/user"/{dl-guard.*,notify-fail@.service,persistence-guard.*,yara-update.*,yara-sweep.*}
 rm -f "$TARGET_HOME/.local/bin"/{trayalerts.py,dl-guard.sh,update-yara-rules.sh,yara-sweep.sh,persistence-alert.sh}
