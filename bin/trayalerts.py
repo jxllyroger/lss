@@ -92,11 +92,9 @@ class TrayAlerts:
             return
         vid_pid = m.group(1).lower()
         label = item["body"].split("(")[0].strip()
-        cmd = ["pkexec", "bash", "-c",
-               f"mkdir -p /etc/linux-sec-suite && touch /etc/linux-sec-suite/usb-whitelist.conf && grep -qF '{vid_pid}' /etc/linux-sec-suite/usb-whitelist.conf || echo '{vid_pid} # {label}' >> /etc/linux-sec-suite/usb-whitelist.conf"]
-        res = subprocess.run(cmd)
-        if res.returncode == 0:
-            self.dismiss_one(item, row)
+        shell_cmd = f"sudo mkdir -p /etc/linux-sec-suite && sudo touch /etc/linux-sec-suite/usb-whitelist.conf && grep -qF '{vid_pid}' /etc/linux-sec-suite/usb-whitelist.conf || echo '{vid_pid} # {label}' | sudo tee -a /etc/linux-sec-suite/usb-whitelist.conf >/dev/null"
+        subprocess.Popen(["x-terminal-emulator", "-e", "bash", "-c", shell_cmd])
+        self.dismiss_one(item, row)
 
     def handle_card_click(self, item, row):
         act = item.get("action")

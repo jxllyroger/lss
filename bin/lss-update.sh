@@ -32,6 +32,6 @@ if [[ "$MODE" == "--apply" ]]; then
         rm -rf "$CACHE_REPO"
         git clone --depth 1 "$REPO_URL" "$CACHE_REPO"
     fi
-    pkexec "$CACHE_REPO/install.sh"
+    x-terminal-emulator -e bash -c "sudo \"$CACHE_REPO/install.sh\"; echo \"\"; read -rp \"Done. Press Enter to close...\""
     echo "UPDATED to $REMOTE_VER"
 fi

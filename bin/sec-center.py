@@ -46,6 +46,9 @@ class SecCenter(Gtk.Window):
         self.build_settings_tab()
         self.refresh_all()
 
+    def run_sudo(self, shell_cmd, done_msg, callback=None):
+        self.run_bg(["x-terminal-emulator", "-e", "bash", "-c", f"{shell_cmd}; sleep 0.5"], done_msg, callback)
+
     def set_status(self, msg):
         GLib.idle_add(self.status_bar.set_text, msg)
 
@@ -85,7 +88,7 @@ class SecCenter(Gtk.Window):
             ("Update & Recompile YARA Rules", lambda *_: self.run_bg(
                 [os.path.join(HOME, ".local/bin/update-yara-rules.sh")], "YARA rules updated.", lambda *_: self.refresh_all())),
             ("Run rkhunter Check Now", lambda *_: self.run_bg(
-                ["pkexec", "systemctl", "start", "rkhunter-alert.service"], "rkhunter check finished.")),
+                ["x-terminal-emulator", "-e", "sudo", "systemctl", "start", "rkhunter-alert.service"], "rkhunter check finished.")),
             ("Open Quarantine Folder", lambda *_: subprocess.Popen(["xdg-open", QUAR_DIR])),
             ("Refresh Status", lambda *_: self.refresh_all()),
             ("Check for Suite Updates", self.check_suite_update),
@@ -147,16 +150,16 @@ class SecCenter(Gtk.Window):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
 
         top = Gtk.Box(spacing=8)
-        btn_ref = Gtk.Button(label="Load UFW Status (pkexec)")
+        btn_ref = Gtk.Button(label="Load UFW Status")
         btn_ref.connect("clicked", lambda *_: self.load_ufw())
         btn_on = Gtk.Button(label="Enable UFW")
-        btn_on.connect("clicked", lambda *_: self.run_bg(["pkexec", "ufw", "--force", "enable"], "UFW enabled.", lambda *_: self.load_ufw()))
+        btn_on.connect("clicked", lambda *_: self.run_bg(["x-terminal-emulator", "-e", "sudo", "ufw", "--force", "enable"], "UFW enabled.", lambda *_: self.load_ufw()))
         btn_off = Gtk.Button(label="Disable UFW")
-        btn_off.connect("clicked", lambda *_: self.run_bg(["pkexec", "ufw", "disable"], "UFW disabled.", lambda *_: self.load_ufw()))
+        btn_off.connect("clicked", lambda *_: self.run_bg(["x-terminal-emulator", "-e", "sudo", "ufw", "disable"], "UFW disabled.", lambda *_: self.load_ufw()))
         btn_strict = Gtk.Button(label="Preset: Strict Outbound")
         btn_strict.connect("clicked", self.apply_strict_outbound)
         btn_open_out = Gtk.Button(label="Preset: Allow Outbound")
-        btn_open_out.connect("clicked", lambda *_: self.run_bg(["pkexec", "ufw", "default", "allow", "outgoing"], "Outgoing allowed.", lambda *_: self.load_ufw()))
+        btn_open_out.connect("clicked", lambda *_: self.run_bg(["x-terminal-emulator", "-e", "sudo", "ufw", "default", "allow", "outgoing"], "Outgoing allowed.", lambda *_: self.load_ufw()))
 
         for w in (btn_ref, btn_on, btn_off, btn_strict, btn_open_out):
             top.pack_start(w, False, False, 0)
@@ -187,7 +190,7 @@ class SecCenter(Gtk.Window):
         box.pack_start(rule_bar, False, False, 0)
 
         self.ufw_view = Gtk.TextView(editable=False, monospace=True)
-        self.ufw_view.get_buffer().set_text("Click 'Load UFW Status (pkexec)' to view active firewall rules.")
+        self.ufw_view.get_buffer().set_text("Click 'Load UFW Status' to view active firewall rules.")
         sw = Gtk.ScrolledWindow()
         sw.add(self.ufw_view)
         box.pack_start(sw, True, True, 0)
@@ -208,14 +211,14 @@ class SecCenter(Gtk.Window):
         if not port:
             return
         self.ufw_port.set_text("")
-        self.run_bg(["pkexec", "ufw", act, direction, port], f"Added UFW rule: {act} {direction} {port}", lambda *_: self.load_ufw())
+        self.run_bg(["x-terminal-emulator", "-e", "sudo", "ufw", act, direction, port], f"Added UFW rule: {act} {direction} {port}", lambda *_: self.load_ufw())
 
     def del_ufw_rule(self, _btn):
         num = self.ufw_del_num.get_text().strip()
         if not num.isdigit():
             return
         self.ufw_del_num.set_text("")
-        self.run_bg(["pkexec", "ufw", "--force", "delete", num], f"Deleted UFW rule #{num}", lambda *_: self.load_ufw())
+        self.run_bg(["x-terminal-emulator", "-e", "sudo", "ufw", "--force", "delete", num], f"Deleted UFW rule #{num}", lambda *_: self.load_ufw())
 
     def apply_strict_outbound(self, _btn):
         cmd = [
