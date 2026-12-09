@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_URL="https://github.com"
+RAW_VER_URL="https://githubusercontent.com"
+LOCAL_VER_FILE="$HOME/.config/linux-sec-suite/VERSION"
+CACHE_REPO="$HOME/.local/share/lss-repo"
+
+LOCAL_VER=$(cat "$LOCAL_VER_FILE" 2>/dev/null || echo "0.0.0")
+REMOTE_VER=$(curl -fsSL "$RAW_VER_URL" 2>/dev/null | tr -d '[:space:]' || echo "")
+
+if [[ -z "$REMOTE_VER" ]]; then
+    echo "ERROR: Unable to reach GitHub to check version."
+    exit 1
+fi
+
+MODE="${1:---check}"
+
+if [[ "$MODE" == "--check" ]]; then
+    if [[ "$LOCAL_VER" == "$REMOTE_VER" ]]; then
+        echo "UP_TO_DATE ($LOCAL_VER)"
+    else
+        echo "UPDATE_AVAILABLE ($LOCAL_VER -> $REMOTE_VER)"
+    fi
+    exit 0
+fi
+
+if [[ "$MODE" == "--apply" ]]; then
+    if [[ -d "$CACHE_REPO/.git" ]]; then
+        git -C "$CACHE_REPO" pull --ff-only
+    else
+        rm -rf "$CACHE_REPO"
+        git clone --depth 1 "$REPO_URL" "$CACHE_REPO"
+    fi
+    pkexec "$CACHE_REPO/install.sh"
+    echo "UPDATED to $REMOTE_VER"
+fi

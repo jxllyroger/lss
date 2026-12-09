@@ -88,6 +88,7 @@ class SecCenter(Gtk.Window):
                 ["pkexec", "systemctl", "start", "rkhunter-alert.service"], "rkhunter check finished.")),
             ("Open Quarantine Folder", lambda *_: subprocess.Popen(["xdg-open", QUAR_DIR])),
             ("Refresh Status", lambda *_: self.refresh_all()),
+            ("Check for Suite Updates", self.check_suite_update),
         ]
         for idx, (text, handler) in enumerate(actions):
             b = Gtk.Button(label=text)
@@ -96,6 +97,23 @@ class SecCenter(Gtk.Window):
 
         box.pack_start(btn_grid, False, False, 0)
         self.notebook.append_page(box, Gtk.Label(label="Dashboard & Scans"))
+
+    def check_suite_update(self, _btn):
+        def on_checked(rc, out):
+            if rc == 0 and out.startswith("UPDATE_AVAILABLE"):
+                dlg = Gtk.MessageDialog(
+                    transient_for=self, flags=0,
+                    message_type=Gtk.MessageType.QUESTION,
+                    buttons=Gtk.ButtonsType.YES_NO,
+                    text=f"Suite {out}\n\nDownload and install the latest version now?"
+                )
+                resp = dlg.run()
+                dlg.destroy()
+                if resp == Gtk.ResponseType.YES:
+                    self.run_bg([os.path.join(HOME, ".local/bin/lss-update.sh"), "--apply"],
+                                "Suite updated! Restart Security Center to load changes.",
+                                lambda *_: self.refresh_all())
+        self.run_bg([os.path.join(HOME, ".local/bin/lss-update.sh"), "--check"], "Version check complete.", on_checked)
 
     def refresh_dashboard(self):
         for child in self.status_grid.get_children():
