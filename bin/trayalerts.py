@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, json, subprocess, warnings
+import os, re, json, subprocess, warnings
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 import gi
 gi.require_version("Gtk", "3.0")
@@ -47,7 +47,7 @@ class TrayAlerts:
                             ts = parts[0].strip("[]") if parts else ""
                             tag = parts[1] if len(parts) > 1 else "ALERT"
                             detail = parts[2] if len(parts) > 2 else line
-                            action = "quarantine" if "QUARANTINED" in line else ("lss_update" if "LSS-UPDATE" in line else ("updates" if detail.startswith("UPDATES ") else None))
+                            action = "quarantine" if "QUARANTINED" in line else ("lss_update" if "LSS-UPDATE" in line else ("usb_trust" if tag == "USB" else ("updates" if detail.startswith("UPDATES ") else None)))
                             title = "Security Suite Update Available" if action == "lss_update" else ("System Updates Available" if action == "updates" else f"Security / System ({tag})")
                             self.items.insert(0, {
                                 "tag": tag,
@@ -85,6 +85,18 @@ class TrayAlerts:
                     })
         except Exception:
             pass
+
+    def trust_usb(self, item, row):
+        m = re.search(r"\(([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\)", item["body"])
+        if not m:
+            return
+        vid_pid = m.group(1).lower()
+        label = item["body"].split("(")[0].strip()
+        cmd = ["pkexec", "bash", "-c",
+               f"mkdir -p /etc/linux-sec-suite && touch /etc/linux-sec-suite/usb-whitelist.conf && grep -qF '{vid_pid}' /etc/linux-sec-suite/usb-whitelist.conf || echo '{vid_pid} # {label}' >> /etc/linux-sec-suite/usb-whitelist.conf"]
+        res = subprocess.run(cmd)
+        if res.returncode == 0:
+            self.dismiss_one(item, row)
 
     def handle_card_click(self, item, row):
         act = item.get("action")
@@ -161,6 +173,12 @@ class TrayAlerts:
 
             card.pack_start(ebox, True, True, 0)
             card.pack_end(btn_x, False, False, 0)
+
+            if act == "usb_trust":
+                btn_trust = Gtk.Button(label="Trust USB")
+                btn_trust.set_valign(Gtk.Align.CENTER)
+                btn_trust.connect("clicked", lambda _b, it=item, rw=row: self.trust_usb(it, rw))
+                card.pack_end(btn_trust, False, False, 0)
             row.add(card)
             listbox.add(row)
 

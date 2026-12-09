@@ -68,6 +68,8 @@ for s in "$SUITE_DIR"/sbin/*.sh; do
     chmod 755 "$dest"
 done
 
+install -d -m 755 /etc/linux-sec-suite
+[[ -f /etc/linux-sec-suite/usb-whitelist.conf ]] || echo "# Trusted USB devices (VID:PID # Description)" > /etc/linux-sec-suite/usb-whitelist.conf
 install -m 644 "$SUITE_DIR/udev/99-usb-guard.rules" /etc/udev/rules.d/
 install -m 644 "$SUITE_DIR"/systemd/system/* /etc/systemd/system/
 

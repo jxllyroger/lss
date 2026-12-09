@@ -2,6 +2,7 @@
 set -euo pipefail
 
 USER_LOG="__HOME__/.local/state/dl-guard.log"
+WHITELIST="/etc/linux-sec-suite/usb-whitelist.conf"
 DEVPATH="${1:-}"
 
 [[ -z "$DEVPATH" || ! -d "/sys$DEVPATH" ]] && exit 0
@@ -14,10 +15,10 @@ done
 VID=$(cat "$SYS/idVendor" 2>/dev/null || echo "????")
 PID=$(cat "$SYS/idProduct" 2>/dev/null || echo "????")
 
-# Optional: whitelist known trusted HID VID:PID pairs (e.g., 1234:5678)
-# case "${VID}:${PID}" in
-#     1234:5678) exit 0 ;;
-# esac
+# Skip if VID:PID is in /etc/linux-sec-suite/usb-whitelist.conf
+if [[ -f "$WHITELIST" ]] && grep -qE "^[[:space:]]*${VID}:${PID}([[:space:]#]|$)" "$WHITELIST"; then
+    exit 0
+fi
 
 # Deduplicate multi-interface devices within a 5-second window
 LOCK="/tmp/usb-guard-${VID}-${PID}.lock"
