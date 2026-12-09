@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+RULES="$HOME/.local/share/yara/combined.yarac"
 LOG="$HOME/.local/state/dl-guard.log"
 QUAR="$HOME/.local/share/dl-guard-quarantine"
-YARA_DIR="$HOME/.local/share/yara"
-LIST=$(mktemp)
-trap 'rm -f "$LIST"' EXIT
 
-find "$HOME" /tmp \
-  \( -path "$QUAR" -o -path "$YARA_DIR" -o -path "$HOME/.cache" -o -path "*/.git/*" -o -path "*/node_modules/*" \) -prune \
-  -o -type f -mtime -7 -size -25M -readable -print 2>/dev/null > "$LIST"
+[[ -f "$RULES" ]] || exit 0
+mkdir -p "$(dirname "$LOG")" "$QUAR"
 
-[[ ! -s "$LIST" ]] && exit 0
-
-{
-  yara -C "$YARA_DIR/combined.yarac" --scan-list "$LIST" 2>/dev/null
-} | awk -v d="$(date -Is)" '{print "["d"] ALERT YARA-SWEEP=("$1" "$2") FILE="$2}' >> "$LOG"
+find "$HOME" /tmp -xdev -mtime -7 -type f \
+    ! -path "$QUAR/*" \
+    ! -path "$HOME/.cache/*" \
+    ! -name "*.yar" \
+    ! -name "*.yara" \
+    ! -name "*.yarac" 2>/dev/null | while IFS= read -r f; do
+    hits=$(yara -C -w "$RULES" "$f" 2>/dev/null || true)
+    if [[ -n "$hits" ]]; then
+        echo "[$(date -Is)] ALERT YARA-SWEEP=($hits) FILE=$f" >> "$LOG"
+        notify-send -u critical "YARA Weekly Sweep Hit!" "$f\n$hits" 2>/dev/null || true
+    fi
+done
