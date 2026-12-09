@@ -1,0 +1,8 @@
+[Unit]
+Description=Weekly incremental YARA sweep on files modified in the last 7 days
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=%h/.local/bin/yara-sweep.sh

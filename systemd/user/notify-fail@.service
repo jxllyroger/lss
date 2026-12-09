@@ -1,0 +1,6 @@
+[Unit]
+Description=Desktop & Tray Alert when %i fails
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/notify-send -u critical "Systemd Unit Failed: %i" "Check logs with: journalctl --user -u %i -n 20"

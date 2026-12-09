@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for Debian updates and notify Tray Alert Center
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/apt-tray-check.sh

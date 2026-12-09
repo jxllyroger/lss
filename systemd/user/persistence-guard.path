@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch XDG autostart, SSH keys, and browser extensions
+
+[Path]
+PathChanged=%h/.config/openbox/autostart
+PathChanged=%h/.config/autostart
+PathChanged=%h/.ssh/authorized_keys
+PathChanged=%h/.bashrc
+PathChanged=%h/.mozilla/extensions
+
+[Install]
+WantedBy=default.target

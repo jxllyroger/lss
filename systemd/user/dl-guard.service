@@ -1,0 +1,7 @@
+[Unit]
+OnFailure=notify-fail@%n.service
+Description=Run Imunify-style local YARA/MIME download guard
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/dl-guard.sh

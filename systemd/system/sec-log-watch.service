@@ -1,0 +1,6 @@
+[Unit]
+Description=Check journald for failed sudo/SSH auth and UFW scan bursts
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sec-log-watch.sh

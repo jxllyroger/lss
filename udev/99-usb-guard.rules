@@ -1,0 +1,2 @@
+ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="08", RUN+="/usr/local/sbin/usb-guard-alert.sh $env{DEVPATH}"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="03", RUN+="/usr/local/sbin/usb-guard-alert.sh $env{DEVPATH}"

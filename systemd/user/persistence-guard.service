@@ -1,0 +1,6 @@
+[Unit]
+Description=Log persistence directory changes to dl-guard.log
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/persistence-alert.sh

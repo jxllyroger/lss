@@ -1,0 +1,8 @@
+[Unit]
+OnFailure=notify-fail@%n.service
+Description=Update and compile YARA-Forge core signatures
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/update-yara-rules.sh

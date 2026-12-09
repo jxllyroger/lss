@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch ~/Downloads for completed downloads
+
+[Path]
+PathModified=%h/Downloads
+
+[Install]
+WantedBy=default.target
