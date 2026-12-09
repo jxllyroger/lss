@@ -37,5 +37,8 @@ if [[ "$MODE" == "--apply" ]]; then
     else
         x-terminal-emulator -e bash -c "sudo \"$CACHE_REPO/install.sh\"; echo \"\"; read -rp \"Done. Press Enter to close...\""
     fi
+    pkill -f trayalerts.py 2>/dev/null || true
+    nohup "$HOME/.local/bin/trayalerts.py" >/dev/null 2>&1 &
+    notify-send -u normal "Linux Security Suite" "Updated to version $REMOTE_VER" 2>/dev/null || true
     echo "UPDATED to $REMOTE_VER"
 fi
