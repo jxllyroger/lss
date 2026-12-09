@@ -47,8 +47,8 @@ class TrayAlerts:
                             ts = parts[0].strip("[]") if parts else ""
                             tag = parts[1] if len(parts) > 1 else "ALERT"
                             detail = parts[2] if len(parts) > 2 else line
-                            action = "quarantine" if "QUARANTINED" in line else ("updates" if detail.startswith("UPDATES ") else None)
-                            title = "System Updates Available" if action == "updates" else f"Security / System ({tag})"
+                            action = "quarantine" if "QUARANTINED" in line else ("lss_update" if "LSS-UPDATE" in line else ("updates" if detail.startswith("UPDATES ") else None))
+                            title = "Security Suite Update Available" if action == "lss_update" else ("System Updates Available" if action == "updates" else f"Security / System ({tag})")
                             self.items.insert(0, {
                                 "tag": tag,
                                 "title": title,
@@ -95,6 +95,9 @@ class TrayAlerts:
             cmd = "if command -v apt >/dev/null; then sudo apt update && sudo apt upgrade; elif command -v dnf >/dev/null; then sudo dnf upgrade; elif command -v pacman >/dev/null; then sudo pacman -Syu; fi; echo ''; read -rp 'Done. Press Enter to close...'"
             subprocess.Popen(["x-terminal-emulator", "-e", "bash", "-c", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.dismiss_one(item, row)
+        elif act == "lss_update":
+            subprocess.Popen([os.path.expanduser("~/.local/bin/lss-update.sh"), "--apply"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.dismiss_one(item, row)
 
     def dismiss_one(self, item, row):
         if item in self.items:
@@ -138,7 +141,7 @@ class TrayAlerts:
             ebox = Gtk.EventBox()
             text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             act = item.get("action")
-            hint = "  <i>(Click to open quarantine)</i>" if act == "quarantine" else ("  <i>(Click to run apt upgrade)</i>" if act == "updates" else "")
+            hint = "  <i>(Click to open quarantine)</i>" if act == "quarantine" else ("  <i>(Click to update suite)</i>" if act == "lss_update" else ("  <i>(Click to run system upgrade)</i>" if act == "updates" else ""))
 
             lbl_title = Gtk.Label(xalign=0)
             lbl_title.set_markup(f"<b>{GLib.markup_escape_text(item['title'])}</b>  <small>({GLib.markup_escape_text(item['time'])})</small>{hint}")

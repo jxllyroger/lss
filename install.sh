@@ -19,15 +19,15 @@ if command -v apt-get >/dev/null 2>&1; then
     apt-get update -qq
     apt-get install -y --no-install-recommends \
         ufw yara rkhunter python3-gi gir1.2-gtk-3.0 python3-cairo \
-        libnotify-bin curl unzip p7zip-full file pkexec
+        libnotify-bin git curl unzip p7zip-full file pkexec
 elif command -v dnf >/dev/null 2>&1; then
     dnf install -y \
         ufw yara rkhunter python3-gobject gtk3 python3-cairo \
-        libnotify curl unzip p7zip file polkit
+        libnotify git curl unzip p7zip file polkit
 elif command -v pacman >/dev/null 2>&1; then
     pacman -Sy --noconfirm --needed \
         ufw yara rkhunter python-gobject gtk3 python-cairo \
-        libnotify curl unzip p7zip file polkit pacman-contrib
+        libnotify git curl unzip p7zip file polkit pacman-contrib
 else
     echo "Unsupported package manager. Install ufw, yara, rkhunter, gtk3, and python-gobject manually."
     exit 1

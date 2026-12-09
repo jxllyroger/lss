@@ -24,3 +24,15 @@ if [[ "${COUNT:-0}" -gt 0 ]]; then
     echo "[$(date -Is)] WARN UPDATES $COUNT package update(s) available: ${PKGS}..." >> "$USER_LOG"
     chown __USER__:__USER__ "$USER_LOG"
 fi
+
+# Check for Linux Security Suite updates on GitHub
+LSS_LOCAL=$(cat "__HOME__/.config/linux-sec-suite/VERSION" 2>/dev/null || echo "")
+if [[ -n "$LSS_LOCAL" ]]; then
+    LSS_REMOTE=$(curl -fsSL --max-time 10 "https://githubusercontent.com" 2>/dev/null | tr -d '[:space:]' || echo "")
+    if [[ -n "$LSS_REMOTE" && "$LSS_LOCAL" != "$LSS_REMOTE" ]]; then
+        if ! grep -Fq "LSS-UPDATE ($LSS_LOCAL -> $LSS_REMOTE)" "$USER_LOG" 2>/dev/null; then
+            echo "[$(date -Is)] WARN LSS-UPDATE ($LSS_LOCAL -> $LSS_REMOTE) New Linux Security Suite release available" >> "$USER_LOG"
+            chown __USER__:__USER__ "$USER_LOG"
+        fi
+    fi
+fi
