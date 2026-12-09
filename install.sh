@@ -19,7 +19,7 @@ if command -v apt-get >/dev/null 2>&1; then
     apt-get update -qq
     apt-get install -y --no-install-recommends \
         ufw yara rkhunter python3-gi gir1.2-gtk-3.0 python3-cairo \
-        libnotify-bin git curl unzip p7zip-full file pkexec
+        libnotify-bin debsecan git curl unzip p7zip-full file pkexec
 elif command -v dnf >/dev/null 2>&1; then
     dnf install -y \
         ufw yara rkhunter python3-gobject gtk3 python3-cairo \

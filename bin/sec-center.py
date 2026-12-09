@@ -92,6 +92,7 @@ class SecCenter(Gtk.Window):
             ("Open Quarantine Folder", lambda *_: subprocess.Popen(["xdg-open", QUAR_DIR])),
             ("Refresh Status", lambda *_: self.refresh_all()),
             ("Check for Suite Updates", self.check_suite_update),
+            ("Run CVE Security Audit", self.run_cve_audit),
         ]
         for idx, (text, handler) in enumerate(actions):
             b = Gtk.Button(label=text)
@@ -100,6 +101,16 @@ class SecCenter(Gtk.Window):
 
         box.pack_start(btn_grid, False, False, 0)
         self.notebook.append_page(box, Gtk.Label(label="Dashboard & Scans"))
+
+    def run_cve_audit(self, _btn):
+        def on_cve(rc, out):
+            self.set_status(out)
+            dlg = Gtk.MessageDialog(transient_for=self, flags=0,
+                message_type=Gtk.MessageType.WARNING if out.startswith("CVE_HITS") else Gtk.MessageType.INFO,
+                buttons=Gtk.ButtonsType.OK, text=f"CVE Security Audit Result:\n\n{out}")
+            dlg.run()
+            dlg.destroy()
+        self.run_bg([os.path.join(HOME, ".local/bin/cve-check.sh"), "--alert"], "CVE audit complete.", on_cve)
 
     def check_suite_update(self, _btn):
         def on_checked(rc, out):

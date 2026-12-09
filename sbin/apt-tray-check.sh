@@ -36,3 +36,4 @@ if [[ -n "$LSS_LOCAL" ]]; then
         fi
     fi
 fi
+su - __USER__ -c "__HOME__/.local/bin/cve-check.sh --alert" >/dev/null 2>&1 || true
