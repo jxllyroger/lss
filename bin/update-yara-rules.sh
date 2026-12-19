@@ -11,7 +11,7 @@ COMPILED_OUT="$YARA_DIR/combined.yarac"
 mkdir -p "$YARA_DIR" "$CONF_DIR" "$COMMUNITY_DIR"
 
 if [[ ! -f "$SOURCES_FILE" ]]; then
-    echo "https://github.com|core.*\.zip" > "$SOURCES_FILE"
+    echo "https://https://github.com/repos/YARAHQ/yara-forge/releases/latest|core.*\.zip" > "$SOURCES_FILE"
 fi
 
 rm -f "$COMMUNITY_DIR"/*.yar
@@ -32,9 +32,8 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     fi
 
     [[ -z "$ASSET_URL" ]] && continue
-    TMP_FILE="/tmp/yara_feed_${IDX}"
-    TMP_EXTRACT="/tmp/yara_extract_${IDX}"
-    rm -rf "$TMP_FILE" "$TMP_EXTRACT"
+    TMP_FILE=$(mktemp /tmp/yara_feed.XXXXXX)
+    TMP_EXTRACT=$(mktemp -d /tmp/yara_extract.XXXXXX)
 
     if curl -fsSL "$ASSET_URL" -o "$TMP_FILE"; then
         if file -b --mime-type "$TMP_FILE" | grep -q "zip"; then

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, re, json, subprocess, warnings
+import os, re, json, shlex, shutil, subprocess, warnings
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 import gi
 gi.require_version("Gtk", "3.0")
@@ -68,6 +68,8 @@ class TrayAlerts:
         return True
 
     def sync_dunst(self):
+        if not shutil.which("dunstctl"):
+            return
         try:
             out = subprocess.check_output(["dunstctl", "history"], text=True)
             data = json.loads(out).get("data", [[]])[0]
@@ -94,8 +96,10 @@ class TrayAlerts:
         if not m:
             return
         vid_pid = m.group(1).lower()
-        label = item["body"].split("(")[0].strip()
-        shell_cmd = f"sudo mkdir -p /etc/linux-sec-suite && sudo touch /etc/linux-sec-suite/usb-whitelist.conf && grep -qF '{vid_pid}' /etc/linux-sec-suite/usb-whitelist.conf || echo '{vid_pid} # {label}' | sudo tee -a /etc/linux-sec-suite/usb-whitelist.conf >/dev/null"
+        clean_label = re.sub(r"[\r\n]+", " ", item["body"].split("(")[0]).strip()
+        entry = shlex.quote(f"{vid_pid} # {clean_label}")
+        vp_q = shlex.quote(vid_pid)
+        shell_cmd = f"sudo mkdir -p /etc/linux-sec-suite && sudo touch /etc/linux-sec-suite/usb-whitelist.conf && grep -qF {vp_q} /etc/linux-sec-suite/usb-whitelist.conf || printf '%s\n' {entry} | sudo tee -a /etc/linux-sec-suite/usb-whitelist.conf >/dev/null"
         if subprocess.run(["sudo", "-n", "true"], stderr=subprocess.DEVNULL).returncode == 0:
             subprocess.run(["bash", "-c", shell_cmd])
         else:
@@ -120,14 +124,14 @@ class TrayAlerts:
             self.items.remove(item)
         row.destroy()
         if not self.items:
-            subprocess.run(["dunstctl", "history-clear"], stderr=subprocess.DEVNULL)
+            if shutil.which("dunstctl"): subprocess.run(["dunstctl", "history-clear"], stderr=subprocess.DEVNULL)
             self.icon.set_visible(False)
             if self.win:
                 self.win.destroy()
 
     def clear_all(self, _btn=None):
         self.items.clear()
-        subprocess.run(["dunstctl", "history-clear"], stderr=subprocess.DEVNULL)
+        if shutil.which("dunstctl"): subprocess.run(["dunstctl", "history-clear"], stderr=subprocess.DEVNULL)
         self.icon.set_visible(False)
         if self.win:
             self.win.destroy()

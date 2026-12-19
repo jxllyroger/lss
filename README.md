@@ -7,7 +7,7 @@ A lightweight, event-driven desktop security suite and GTK3 Control Center built
 - **Unified GTK3 Alert Center (`trayalerts.py`):** Aggregates real-time security alerts, quarantine events, system updates, and desktop notifications into a single system tray icon.
 - **GTK3 Security Control Center (`sec-center.py`):**
   - **Dashboard & Manual Scans:** View live status of all watchers/timers and trigger on-demand YARA sweeps, signature updates, or `rkhunter` checks.
-  - **Firewall Manager (`UFW`):** Toggle UFW, switch between standard and strict outbound policies, and add/delete numbered rules via `pkexec`.
+  - **Firewall Manager (`UFW`):** Toggle UFW, switch between standard and strict outbound policies, and add/delete numbered rules via `sudo`.
   - **YARA Feed & Rule Editor:** Manage upstream `.yar` / GitHub release feeds and edit/compile custom local rules (`local_guard.yar`) directly with `yarac`.
   - **Schedules & Watchers:** Adjust automated scan schedules (`Daily`, `Weekly`, `Monthly`) and manage monitored persistence directories.
 - **Real-Time Download Guard (`dl-guard.path`):** Watches `~/Downloads` passively via systemd, scans completed files and nested archives against compiled YARA rules, strips executable bits (`-x`) from downloaded binaries/scripts, and quarantines malicious hits (`chmod 000`).
@@ -21,7 +21,7 @@ A lightweight, event-driven desktop security suite and GTK3 Control Center built
 Clone or copy the repository to your machine and run the installer with `sudo` from your desktop user account:
 
 ```bash
-git clone https://github.com
+git clone https://github.com/jxllyroger/lss
 cd lss
 sudo ./install.sh
 ```

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 import subprocess
+import tempfile
 import threading
 import warnings
 
@@ -215,13 +216,17 @@ class SecCenter(Gtk.Window):
             self.run_bg(["sudo", "ufw", "status", "numbered"], "UFW rules loaded.",
                         lambda _rc, out: self.ufw_view.get_buffer().set_text(out))
         else:
-            tmp = "/tmp/lss_ufw_status.txt"
-            cmd = ["x-terminal-emulator", "-e", "bash", "-c", f"sudo ufw status numbered > {tmp} && chmod 600 {tmp}"]
+            fd, tmp = tempfile.mkstemp(prefix="lss_ufw_", suffix=".txt")
+            os.close(fd)
+            cmd = ["x-terminal-emulator", "-e", "bash", "-c", f"sudo ufw status numbered > {tmp}"]
             def on_done(_rc, _out):
-                if os.path.exists(tmp):
-                    with open(tmp) as f:
-                        self.ufw_view.get_buffer().set_text(f.read())
-                    os.remove(tmp)
+                try:
+                    if os.path.exists(tmp):
+                        with open(tmp) as f:
+                            self.ufw_view.get_buffer().set_text(f.read())
+                finally:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
             self.run_bg(cmd, "UFW rules loaded.", on_done)
 
     def add_ufw_rule(self, _btn):

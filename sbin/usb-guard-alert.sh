@@ -21,7 +21,8 @@ if [[ -f "$WHITELIST" ]] && grep -qE "^[[:space:]]*${VID}:${PID}([[:space:]#]|$)
 fi
 
 # Deduplicate multi-interface devices within a 5-second window
-LOCK="/tmp/usb-guard-${VID}-${PID}.lock"
+install -d -m 700 /run/linux-sec-suite
+LOCK="/run/linux-sec-suite/usb-guard-${VID}-${PID}.lock"
 if [[ -f "$LOCK" ]] && (( $(date +%s) - $(stat -c %Y "$LOCK") < 5 )); then
     exit 0
 fi
