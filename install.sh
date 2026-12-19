@@ -36,8 +36,24 @@ for p in "${CARGO_TARGET_DIR:-}/release/lss" "/tmp/lss-target/release/lss" "$SUI
 done
 
 if [[ -z "$BIN_CANDIDATE" ]]; then
+    ARCH=$(uname -m)
+    VER=$(tr -d "[:space:]" < "$SUITE_DIR/VERSION")
+    if [[ "$ARCH" == "x86_64" ]] && command -v curl >/dev/null 2>&1; then
+        DL_DIR="/tmp/lss-release-$TARGET_USER"
+        mkdir -p "$DL_DIR"
+        REL_URL="https://github.com/jxllyroger/lss/releases/download/v${VER}/lss-linux-x86_64"
+        if curl -fsSL "$REL_URL" -o "$DL_DIR/lss-linux-x86_64" && curl -fsSL "${REL_URL}.sha256" -o "$DL_DIR/lss-linux-x86_64.sha256"; then
+            if (cd "$DL_DIR" && sha256sum -c lss-linux-x86_64.sha256 >/dev/null 2>&1); then
+                BIN_CANDIDATE="$DL_DIR/lss-linux-x86_64"
+                echo "Verified pre-built v${VER} release binary."
+            fi
+        fi
+    fi
+fi
+
+if [[ -z "$BIN_CANDIDATE" ]]; then
     if ! sudo -u "$TARGET_USER" command -v cargo >/dev/null 2>&1; then
-        echo "Error: cargo not found for $TARGET_USER. Install Rust (rustup) and re-run."
+        echo "Error: Pre-built binary unavailable for $(uname -m) and cargo is not installed."
         exit 1
     fi
     BUILD_DIR="/tmp/lss-build-$TARGET_USER"

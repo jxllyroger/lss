@@ -17,7 +17,7 @@ A lightweight, event-driven desktop security engine, D-Bus system tray daemon, a
 
 ## Prerequisites & Installation
 
-Ensure `cargo` (Rust toolchain) is installed on your user account, then clone and run the installer:
+Clone the repository and run the installer (automatically downloads and SHA-256 verifies the pre-built `x86_64` release binary, or builds from source via `cargo` if needed):
 
 ```bash
 git clone https://github.com/jxllyroger/lss.git
