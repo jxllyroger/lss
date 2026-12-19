@@ -51,7 +51,7 @@ install -d -o "$TARGET_USER" -g "$TARGET_USER" \
     "$TARGET_HOME/.config/systemd/user" \
     "$TARGET_HOME/.config/linux-sec-suite"
 
-install -m 755 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR"/bin/* "$TARGET_HOME/.local/bin/"
+find "$SUITE_DIR/bin" -maxdepth 1 -type f -exec install -m 755 -o "$TARGET_USER" -g "$TARGET_USER" {} "$TARGET_HOME/.local/bin/" +
 if [[ ! -f "$TARGET_HOME/.local/share/yara/local_guard.yar" ]]; then
     install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR/yara/local_guard.yar" "$TARGET_HOME/.local/share/yara/"
 fi
