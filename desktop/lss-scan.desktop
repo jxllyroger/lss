@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Scan with Linux Security Suite
+Comment=Scan file or folder for malware and YARA signatures
+Exec=/usr/local/bin/lss center --scan %f
+Icon=linux-sec-suite
+Terminal=false
+NoDisplay=true
+MimeType=application/octet-stream;inode/directory;
+Categories=System;Security;

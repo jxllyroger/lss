@@ -23,6 +23,8 @@ enum Commands {
     Center {
         #[arg(long, default_value = "overview")]
         tab: String,
+        #[arg(long)]
+        scan: Option<std::path::PathBuf>,
     },
     /// Run the system tray alert daemon
     Tray,
@@ -64,17 +66,21 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let paths = Paths::resolve()?;
 
-    match cli.command.unwrap_or(Commands::Center { tab: "overview".into() }) {
-        Commands::Center { tab } => {
-            let nav = match tab.to_lowercase().as_str() {
-                "scan" | "scanner" => NavTab::Scanner,
-                "alerts" | "quarantine" => NavTab::Alerts,
-                "firewall" | "ufw" => NavTab::Firewall,
-                "yara" => NavTab::Yara,
-                "schedules" | "watchers" => NavTab::Schedules,
-                _ => NavTab::Overview,
+    match cli.command.unwrap_or(Commands::Center { tab: "overview".into(), scan: None }) {
+        Commands::Center { tab, scan } => {
+            let nav = if scan.is_some() {
+                NavTab::Scanner
+            } else {
+                match tab.to_lowercase().as_str() {
+                    "scan" | "scanner" => NavTab::Scanner,
+                    "alerts" | "quarantine" => NavTab::Alerts,
+                    "firewall" | "ufw" => NavTab::Firewall,
+                    "yara" => NavTab::Yara,
+                    "schedules" | "watchers" => NavTab::Schedules,
+                    _ => NavTab::Overview,
+                }
             };
-            ui::launch_center(paths, nav)?;
+            ui::launch_center(paths, nav, scan)?;
         }
         Commands::Tray => tray::run_tray(paths)?,
         Commands::DlGuard => guards::run_dl_guard(&paths)?,

@@ -3,7 +3,10 @@ use crate::alerts::{
     trust_usb_device, write_ack_offset, AlertAction, AlertItem, QuarantinedFile,
 };
 use crate::config::{Paths, APP_VERSION, DEFAULT_YARA_FEED};
-use crate::guards::{quarantine_path, run_cve_check, run_self_update, run_sweep, scan_target, ScanReport};
+use crate::guards::{quarantine_path, run_cve_check, run_self_update, run_sweep, scan_target_with_progress, ScanReport};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 use crate::yara_engine::{compile_all_rules, load_hash_db, update_feeds_and_compile, validate_yar_source};
 use anyhow::Result;
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
@@ -61,6 +64,9 @@ pub struct SecCenterApp {
     scan_path_input: String,
     scan_auto_quarantine: bool,
     scan_report: Option<ScanReport>,
+    scan_progress: Arc<AtomicUsize>,
+    scan_cancel: Arc<AtomicBool>,
+    scanning_active: bool,
     hash_sig_count: usize,
     system_users: Vec<(String, String)>,
     unread_alerts: Vec<AlertItem>,
@@ -80,7 +86,7 @@ pub struct SecCenterApp {
 }
 
 impl SecCenterApp {
-    pub fn new(paths: Paths, initial_tab: NavTab) -> Self {
+    pub fn new(paths: Paths, initial_tab: NavTab, initial_scan: Option<std::path::PathBuf>) -> Self {
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             paths: paths.clone(),
@@ -90,9 +96,12 @@ impl SecCenterApp {
             tx,
             rx,
             services: Vec::new(),
-            scan_path_input: paths.downloads.to_string_lossy().to_string(),
+            scan_path_input: initial_scan.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| paths.downloads.to_string_lossy().to_string()),
             scan_auto_quarantine: false,
             scan_report: None,
+            scan_progress: Arc::new(AtomicUsize::new(0)),
+            scan_cancel: Arc::new(AtomicBool::new(false)),
+            scanning_active: false,
             hash_sig_count: 0,
             system_users: Vec::new(),
             unread_alerts: Vec::new(),
@@ -111,7 +120,29 @@ impl SecCenterApp {
             watched_paths_buf: String::new(),
         };
         app.refresh_all();
+        if let Some(target) = initial_scan {
+            app.start_scan(target);
+        }
         app
+    }
+
+    fn start_scan(&mut self, expanded: std::path::PathBuf) {
+        self.scan_progress.store(0, Ordering::Relaxed);
+        self.scan_cancel.store(false, Ordering::Relaxed);
+        self.scanning_active = true;
+        let auto_q = self.scan_auto_quarantine;
+        let prog = Arc::clone(&self.scan_progress);
+        let canc = Arc::clone(&self.scan_cancel);
+        self.spawn_task(&format!("Scanning {}...", expanded.display()), move |p, tx| {
+            let res = scan_target_with_progress(&p, &expanded, auto_q, prog, canc).map_err(|e| e.to_string());
+            let msg = match &res {
+                Ok(r) => format!("Scan complete: {} file(s) scanned, {} threat(s) found.", r.files_scanned, r.hits.len()),
+                Err(e) => format!("Scan error: {e}"),
+            };
+            let _ = tx.send(BgMsg::ScanDone(res));
+            let _ = tx.send(BgMsg::Status(msg));
+            let _ = tx.send(BgMsg::RefreshAll);
+        });
     }
 
     fn spawn_task<F>(&mut self, start_msg: &str, f: F)
@@ -388,24 +419,20 @@ impl SecCenterApp {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.scan_auto_quarantine, "Automatically quarantine detections (chmod 000)");
             ui.add_space(12.0);
-            if ui.add_enabled(!self.busy, egui::Button::new("> Start Scan")).clicked() {
+            if self.scanning_active {
+                if ui.button("Stop Scan").clicked() {
+                    self.scan_cancel.store(true, Ordering::Relaxed);
+                }
+                let checked = self.scan_progress.load(Ordering::Relaxed);
+                ui.label(RichText::new(format!("{checked} file(s) checked...")).color(ACCENT_CYAN));
+            } else if ui.add_enabled(!self.busy, egui::Button::new("> Start Scan")).clicked() {
                 let raw_target = self.scan_path_input.trim().to_string();
                 let expanded = if let Some(rest) = raw_target.strip_prefix("~/") {
                     self.paths.home.join(rest)
                 } else {
                     std::path::PathBuf::from(raw_target)
                 };
-                let auto_q = self.scan_auto_quarantine;
-                self.spawn_task(&format!("Scanning {}...", expanded.display()), move |p, tx| {
-                    let res = scan_target(&p, &expanded, auto_q).map_err(|e| e.to_string());
-                    let msg = match &res {
-                        Ok(r) => format!("Scan complete: {} file(s) scanned, {} threat(s) found.", r.files_scanned, r.hits.len()),
-                        Err(e) => format!("Scan error: {e}"),
-                    };
-                    let _ = tx.send(BgMsg::ScanDone(res));
-                    let _ = tx.send(BgMsg::Status(msg));
-                    let _ = tx.send(BgMsg::RefreshAll);
-                });
+                self.start_scan(expanded);
             }
         });
 
@@ -886,6 +913,7 @@ impl eframe::App for SecCenterApp {
                 BgMsg::Status(s) => {
                     self.status_msg = s;
                     self.busy = false;
+                    self.scanning_active = false;
                 }
                 BgMsg::UfwRules(rules) => {
                     self.ufw_output = rules;
@@ -957,6 +985,7 @@ impl eframe::App for SecCenterApp {
             ui.horizontal(|ui| {
                 if self.busy {
                     ui.spinner();
+                    ui.ctx().request_repaint_after(Duration::from_millis(150));
                 }
                 ui.label(RichText::new(&self.status_msg).size(12.0).color(TEXT_MUTED));
             });
@@ -978,7 +1007,7 @@ impl eframe::App for SecCenterApp {
     }
 }
 
-pub fn launch_center(paths: Paths, initial_tab: NavTab) -> Result<()> {
+pub fn launch_center(paths: Paths, initial_tab: NavTab, initial_scan: Option<std::path::PathBuf>) -> Result<()> {
     let icon = egui::IconData {
         rgba: include_bytes!("../assets/lss-icon.rgba").to_vec(),
         width: 128,
@@ -995,7 +1024,7 @@ pub fn launch_center(paths: Paths, initial_tab: NavTab) -> Result<()> {
     eframe::run_native(
         "Linux Security Suite",
         options,
-        Box::new(move |_cc| Ok(Box::new(SecCenterApp::new(paths, initial_tab)))),
+        Box::new(move |_cc| Ok(Box::new(SecCenterApp::new(paths, initial_tab, initial_scan)))),
     )
     .map_err(|e| anyhow::anyhow!("GUI error: {e}"))
 }

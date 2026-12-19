@@ -4,4 +4,4 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/lss system-update-check __USER__
+ExecStart=/usr/local/bin/lss system-update-check --all-users

@@ -3,4 +3,4 @@ Description=Check journald for failed sudo/SSH auth and UFW scan bursts
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/lss watch-logs __USER__
+ExecStart=/usr/local/bin/lss watch-logs --all-users

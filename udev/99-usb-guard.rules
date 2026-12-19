@@ -1,2 +1,2 @@
-ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="08", RUN+="/usr/local/bin/lss usb-guard __USER__ $env{DEVPATH}"
-ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="03", RUN+="/usr/local/bin/lss usb-guard __USER__ $env{DEVPATH}"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="08", RUN+="/usr/local/bin/lss usb-guard --all-users $env{DEVPATH}"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="03", RUN+="/usr/local/bin/lss usb-guard --all-users $env{DEVPATH}"

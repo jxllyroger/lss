@@ -351,6 +351,18 @@ pub fn quarantine_path(paths: &Paths, path: &Path) -> Result<()> {
 }
 
 pub fn scan_target(paths: &Paths, target: &Path, auto_quarantine: bool) -> Result<ScanReport> {
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    scan_target_with_progress(paths, target, auto_quarantine, counter, cancel)
+}
+
+pub fn scan_target_with_progress(
+    paths: &Paths,
+    target: &Path,
+    auto_quarantine: bool,
+    progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<ScanReport> {
     paths.ensure_user_dirs()?;
     if !target.exists() {
         return Err(anyhow!("Target path does not exist: {}", target.display()));
@@ -362,6 +374,9 @@ pub fn scan_target(paths: &Paths, target: &Path, auto_quarantine: bool) -> Resul
 
     let walker = WalkDir::new(target).into_iter().filter_entry(|e| !e.path().starts_with(&paths.quarantine_dir));
     for entry in walker.flatten() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
         let p = entry.path();
         if !p.is_file() {
             continue;
@@ -375,6 +390,7 @@ pub fn scan_target(paths: &Paths, target: &Path, auto_quarantine: bool) -> Resul
         }
         let Ok(data) = fs::read(p) else { continue; };
         files_scanned += 1;
+        progress.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         let mut hasher = Sha256::new();
         hasher.update(&data);

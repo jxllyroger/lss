@@ -8,28 +8,42 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-fn resolve_user_home_uid(user: &str) -> Result<(PathBuf, u32, u32)> {
+fn resolve_target_users(user_arg: &str) -> Result<Vec<(String, PathBuf, u32, u32)>> {
     let passwd = fs::read_to_string("/etc/passwd")?;
+    let mut targets = Vec::new();
     for line in passwd.lines() {
         let parts: Vec<&str> = line.split(':').collect();
-        if parts.len() >= 6 && parts[0] == user {
-            return Ok((PathBuf::from(parts[5]), parts[2].parse()?, parts[3].parse()?));
+        if parts.len() < 6 { continue; }
+        let uname = parts[0];
+        let Ok(uid) = parts[2].parse::<u32>() else { continue; };
+        let Ok(gid) = parts[3].parse::<u32>() else { continue; };
+        let home = PathBuf::from(parts[5]);
+        if user_arg == "--all-users" {
+            if (1000..65534).contains(&uid) && home.join(".config/linux-sec-suite").exists() {
+                targets.push((uname.to_string(), home, uid, gid));
+            }
+        } else if uname == user_arg {
+            targets.push((uname.to_string(), home, uid, gid));
+            break;
         }
     }
-    Err(anyhow!("User '{user}' not found in /etc/passwd"))
+    if targets.is_empty() && user_arg != "--all-users" {
+        return Err(anyhow!("User '{user_arg}' not found in /etc/passwd"));
+    }
+    Ok(targets)
 }
 
-fn log_as_user(user: &str, level: &str, category: &str, msg: &str) -> Result<()> {
-    let (home, uid, gid) = resolve_user_home_uid(user)?;
-    let paths = Paths::for_home(&home)?;
-    append_log(&paths.log_file, level, category, msg)?;
-    let _ = chown(&paths.log_file, Some(uid), Some(gid));
+fn log_as_user(user_arg: &str, level: &str, category: &str, msg: &str) -> Result<()> {
+    for (_uname, home, uid, gid) in resolve_target_users(user_arg)? {
+        let paths = Paths::for_home(&home)?;
+        append_log(&paths.log_file, level, category, msg)?;
+        let _ = chown(&paths.log_file, Some(uid), Some(gid));
+    }
     Ok(())
 }
 
 pub fn run_system_update_check(user: &str) -> Result<()> {
-    let (home, _uid, _gid) = resolve_user_home_uid(user)?;
-    let paths = Paths::for_home(&home)?;
+    let targets = resolve_target_users(user)?;
 
     let (count, pkgs): (usize, Vec<String>) = if Command::new("apt-get").arg("--version").output().is_ok() {
         let _ = Command::new("apt-get").args(["update", "-qq"]).status();
@@ -58,17 +72,19 @@ pub fn run_system_update_check(user: &str) -> Result<()> {
         log_as_user(user, "WARN", "UPDATES", &format!("{count} package update(s) available: {sample}..."))?;
     }
 
-    if let Ok(local_ver) = fs::read_to_string(paths.config_dir.join("VERSION")) {
-        let local_ver = local_ver.trim();
-        if !local_ver.is_empty() {
-            if let Ok(mut resp) = ureq::get(RAW_VERSION_URL).header("User-Agent", "linux-sec-suite/2.0").call() {
-                if let Ok(remote_ver) = resp.body_mut().read_to_string() {
-                    let remote_ver = remote_ver.trim();
-                    if !remote_ver.is_empty() && crate::guards::is_newer_version(remote_ver, local_ver) {
-                        let tag = format!("LSS-UPDATE ({local_ver} -> {remote_ver})");
-                        let existing = fs::read_to_string(&paths.log_file).unwrap_or_default();
-                        if !existing.contains(&tag) {
-                            log_as_user(user, "WARN", &tag, "New Linux Security Suite release available")?;
+    if let Ok(mut resp) = ureq::get(RAW_VERSION_URL).header("User-Agent", "linux-sec-suite/2.4").call() {
+        if let Ok(remote_ver) = resp.body_mut().read_to_string() {
+            let remote_ver = remote_ver.trim();
+            for (uname, home, _uid, _gid) in &targets {
+                if let Ok(paths) = Paths::for_home(home) {
+                    if let Ok(local_ver) = fs::read_to_string(paths.config_dir.join("VERSION")) {
+                        let local_ver = local_ver.trim();
+                        if !remote_ver.is_empty() && crate::guards::is_newer_version(remote_ver, local_ver) {
+                            let tag = format!("LSS-UPDATE ({local_ver} -> {remote_ver})");
+                            let existing = fs::read_to_string(&paths.log_file).unwrap_or_default();
+                            if !existing.contains(&tag) {
+                                let _ = log_as_user(uname, "WARN", &tag, "New Linux Security Suite release available");
+                            }
                         }
                     }
                 }
@@ -76,7 +92,9 @@ pub fn run_system_update_check(user: &str) -> Result<()> {
         }
     }
 
-    let _ = Command::new("su").args(["-", user, "-c", "/usr/local/bin/lss cve-check --alert"]).status();
+    for (uname, _home, _uid, _gid) in &targets {
+        let _ = Command::new("su").args(["-", uname, "-c", "/usr/local/bin/lss cve-check --alert"]).status();
+    }
     Ok(())
 }
 
