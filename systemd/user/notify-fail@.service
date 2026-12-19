@@ -1,5 +1,5 @@
 [Unit]
-Description=Desktop & Tray Alert when %i fails
+Description=Desktop Alert when %i fails
 
 [Service]
 Type=oneshot

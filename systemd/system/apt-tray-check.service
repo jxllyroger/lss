@@ -1,7 +1,7 @@
 [Unit]
-Description=Check for Debian updates and notify Tray Alert Center
+Description=Check for system updates, CVEs, and suite releases
 After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/apt-tray-check.sh
+ExecStart=/usr/local/bin/lss system-update-check __USER__

@@ -1,6 +1,6 @@
 [Unit]
-Description=Weekly rkhunter check with Tray Alert Center integration
+Description=Weekly rkhunter check with Linux Security Suite integration
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/rkhunter-tray-check.sh
+ExecStart=/usr/local/bin/lss rkhunter-check __USER__

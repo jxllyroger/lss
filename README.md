@@ -1,50 +1,39 @@
-# Linux Security Suite
+# Linux Security Suite (v2.0.0)
 
-A lightweight, event-driven desktop security suite and GTK3 Control Center built for Linux desktops and window managers (Debian, Ubuntu, Fedora, and Arch Linux).
+A lightweight, event-driven desktop security engine, D-Bus system tray daemon, and dark-mode Security Control Center written in **Rust** (`eframe`/`egui`, `yara-x`, `ksni`, and `zbus`).
 
 ## Features
 
-- **Unified GTK3 Alert Center (`trayalerts.py`):** Aggregates real-time security alerts, quarantine events, system updates, and desktop notifications into a single system tray icon.
-- **GTK3 Security Control Center (`sec-center.py`):**
-  - **Dashboard & Manual Scans:** View live status of all watchers/timers and trigger on-demand YARA sweeps, signature updates, or `rkhunter` checks.
-  - **Firewall Manager (`UFW`):** Toggle UFW, switch between standard and strict outbound policies, and add/delete numbered rules via `sudo`.
-  - **YARA Feed & Rule Editor:** Manage upstream `.yar` / GitHub release feeds and edit/compile custom local rules (`local_guard.yar`) directly with `yarac`.
-  - **Schedules & Watchers:** Adjust automated scan schedules (`Daily`, `Weekly`, `Monthly`) and manage monitored persistence directories.
-- **Real-Time Download Guard (`dl-guard.path`):** Watches `~/Downloads` passively via systemd, scans completed files and nested archives against compiled YARA rules, strips executable bits (`-x`) from downloaded binaries/scripts, and quarantines malicious hits (`chmod 000`).
-- **Weekly Incremental YARA Sweep (`yara-sweep.timer`):** Scans recently modified files (`-mtime -7`) across `$HOME` and `/tmp` with idle I/O priority.
-- **Persistence & Tamper Watcher (`persistence-guard.path`):** Alerts immediately on modifications to startup files, `~/.bashrc`, `~/.ssh/authorized_keys`, and browser extension directories.
-- **USB Hardware Guard (`99-usb-guard.rules`):** Triggers `udev` alerts whenever unfamiliar USB Mass Storage or HID input devices are connected.
-- **Auth, Port-Scan & Rootkit Monitoring:** Periodically checks `journald` for failed `sudo`/SSH logins and concentrated UFW block bursts (`sec-log-watch.timer`), runs weekly `rkhunter` checks (`rkhunter-alert.timer`), and checks for pending system updates across `apt`, `dnf`, and `pacman`.
+- **Unified Rust Binary (`lss`):** Single compiled binary with zero Python, GTK, PyGObject, or `libyara` C library dependencies.
+- **Modern Security Control Center (`lss center`):**
+  - **Overview & On-Demand Scans:** Live status cards for all 7 systemd watchers/timers and one-click YARA sweeps, signature updates, CVE audits, and `rkhunter` checks.
+  - **Alerts & Quarantine Vault:** Real-time security event feed with one-click USB whitelisting, system upgrades, and `chmod 000` quarantine file restoration/deletion.
+  - **Firewall Manager (UFW):** Toggle UFW, apply standard or strict outbound presets, add rules, and delete numbered rules with a single click.
+  - **YARA Threat Intel:** Manage remote `.yar` / GitHub release feeds and edit `local_guard.yar` with live in-memory `yara-x` syntax validation.
+  - **Watchers & Schedules:** Configure automated sweep schedules (`Daily`, `Weekly`, `Monthly`) and edit monitored persistence paths.
+- **Native Wayland & X11 Tray Daemon (`lss tray` / `lss-tray.service`):** StatusNotifierItem (`ksni`) D-Bus tray icon that surfaces unread alerts and desktop notifications.
+- **Real-Time Download Guard (`dl-guard.path`):** Scans `~/Downloads` and nested `.zip`/`.tar`/`.tar.gz` archives in-process using `yara-x`, strips executable bits (`-x`) from downloaded binaries/scripts, and quarantines hits (`000`).
+- **Persistence, USB, Auth & Rootkit Monitors:** Alerts on modifications to autostart/SSH/shell files, unfamiliar USB Mass Storage/HID devices (`udev`), failed `sudo`/SSH logins, UFW block bursts (`journald`), unpatched CVEs, and weekly `rkhunter` checks.
 
-## Installation
+## Prerequisites & Installation
 
-Clone or copy the repository to your machine and run the installer with `sudo` from your desktop user account:
+Ensure `cargo` (Rust toolchain) is installed on your user account, then clone and run the installer:
 
 ```bash
-git clone https://github.com/jxllyroger/lss
+git clone https://github.com/jxllyroger/lss.git
 cd lss
 sudo ./install.sh
 ```
 
-### Desktop Session Autostart
-
-Add the tray alert applet to your desktop environment or window manager autostart:
-
-```bash
-~/.local/bin/trayalerts.py &
-```
-
-*(Note: `trayalerts.py` uses standard GTK3 system tray and `libnotify` interfaces, so it works out of the box with Xfce, MATE, LXQt, GNOME/AppIndicator, KDE, or standalone panels/trays like `tint2`, `polybar`, `waybar`, or `stalonetray` paired with any notification daemon.)*
+*(Note: `install.sh` automatically compiles `lss` in release mode, installs `/usr/local/bin/lss`, configures UFW, and enables all user and system `systemd` units including `lss-tray.service`.)*
 
 ## Usage
 
-- **Alert Center:** Click the warning triangle icon in your system tray whenever unread alerts appear, or click **Security Center** inside the Alert Center window.
-- **Control Center Launcher:** Open **Security Control Center** from your application menu or run `~/.local/bin/sec-center.py`.
-- **Quarantined Files:** Isolated files are stored with `000` permissions in `~/.local/share/dl-guard-quarantine/`.
+- **Control Center:** Launch **Security Control Center** from your application menu or run `lss center`.
+- **Alert Center:** Click the system tray icon when unread alerts appear or run `lss center --tab alerts`.
+- **CLI Subcommands:** Run `lss --help` to invoke `dl-guard`, `sweep`, `update-rules`, `cve-check`, or `self-update` directly.
 
 ## Uninstallation
-
-To stop all services/timers and remove installed scripts and unit files (while preserving your logs and quarantine directory):
 
 ```bash
 cd lss

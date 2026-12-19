@@ -1,0 +1,12 @@
+[Unit]
+Description=Linux Security Suite System Tray Daemon
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/lss tray
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -14,26 +14,40 @@ fi
 TARGET_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
 SUITE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-echo "[1/6] Installing core security & GTK3 dependencies..."
+echo "[1/6] Installing minimal system tools (ufw, rkhunter, libnotify)..."
 if command -v apt-get >/dev/null 2>&1; then
     apt-get update -qq
-    apt-get install -y --no-upgrade --no-install-recommends \
-        ufw yara rkhunter python3-gi gir1.2-gtk-3.0 \
-        libnotify-bin debsecan git curl unzip p7zip-full file pkexec
+    apt-get install -y --no-upgrade --no-install-recommends ufw rkhunter libnotify-bin debsecan git
 elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y \
-        ufw yara rkhunter python3-gobject gtk3 python3-cairo \
-        libnotify git curl unzip p7zip file polkit
+    dnf install -y ufw rkhunter libnotify git
 elif command -v pacman >/dev/null 2>&1; then
-    pacman -Sy --noconfirm --needed \
-        ufw yara rkhunter python-gobject gtk3 python-cairo \
-        libnotify git curl unzip p7zip file polkit pacman-contrib
+    pacman -Sy --noconfirm --needed ufw rkhunter libnotify git pacman-contrib
 else
-    echo "Unsupported package manager. Install ufw, yara, rkhunter, gtk3, and python-gobject manually."
-    exit 1
+    echo "Warning: Unknown package manager. Ensure ufw, rkhunter, and libnotify are installed."
 fi
 
-echo "[2/6] Configuring UFW firewall..."
+echo "[2/6] Building & installing /usr/local/bin/lss..."
+BIN_CANDIDATE=""
+for p in "${CARGO_TARGET_DIR:-}/release/lss" "/tmp/lss-target/release/lss" "$SUITE_DIR/target/release/lss"; do
+    if [[ -x "$p" ]]; then
+        BIN_CANDIDATE="$p"
+        break
+    fi
+done
+
+if [[ -z "$BIN_CANDIDATE" ]]; then
+    if ! sudo -u "$TARGET_USER" command -v cargo >/dev/null 2>&1; then
+        echo "Error: cargo not found for $TARGET_USER. Install Rust (rustup) and re-run."
+        exit 1
+    fi
+    BUILD_DIR="/tmp/lss-build-$TARGET_USER"
+    sudo -u "$TARGET_USER" CARGO_TARGET_DIR="$BUILD_DIR" cargo build --release --manifest-path "$SUITE_DIR/Cargo.toml"
+    BIN_CANDIDATE="$BUILD_DIR/release/lss"
+fi
+
+install -m 755 "$BIN_CANDIDATE" /usr/local/bin/lss
+
+echo "[3/6] Configuring UFW firewall..."
 systemctl disable --now firewalld 2>/dev/null || true
 systemctl enable --now ufw
 ufw default deny incoming
@@ -41,9 +55,8 @@ ufw default allow outgoing
 ufw logging on
 ufw --force enable
 
-echo "[3/6] Installing user scripts, desktop entry & YARA rules for $TARGET_USER..."
+echo "[4/6] Installing user config, desktop entry & YARA rules for $TARGET_USER..."
 install -d -o "$TARGET_USER" -g "$TARGET_USER" \
-    "$TARGET_HOME/.local/bin" \
     "$TARGET_HOME/.local/share/yara" \
     "$TARGET_HOME/.local/share/dl-guard-quarantine" \
     "$TARGET_HOME/.local/state" \
@@ -51,44 +64,43 @@ install -d -o "$TARGET_USER" -g "$TARGET_USER" \
     "$TARGET_HOME/.config/systemd/user" \
     "$TARGET_HOME/.config/linux-sec-suite"
 
-find "$SUITE_DIR/bin" -maxdepth 1 -type f -exec install -m 755 -o "$TARGET_USER" -g "$TARGET_USER" {} "$TARGET_HOME/.local/bin/" \;
+# Remove legacy v1 Python/Bash scripts if upgrading
+rm -f "$TARGET_HOME/.local/bin"/{trayalerts.py,sec-center.py,dl-guard.sh,update-yara-rules.sh,yara-sweep.sh,persistence-alert.sh,cve-check.sh,lss-update.sh}
+rm -f /usr/local/sbin/{apt-tray-check.sh,rkhunter-tray-check.sh,sec-log-watch.sh,usb-guard-alert.sh}
+
 if [[ ! -f "$TARGET_HOME/.local/share/yara/local_guard.yar" ]]; then
     install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR/yara/local_guard.yar" "$TARGET_HOME/.local/share/yara/"
 fi
 install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR/VERSION" "$TARGET_HOME/.config/linux-sec-suite/VERSION"
 install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR"/systemd/user/* "$TARGET_HOME/.config/systemd/user/"
+install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR/desktop/sec-center.desktop" "$TARGET_HOME/.local/share/applications/sec-center.desktop"
 
-sed "s|__HOME__|$TARGET_HOME|g" "$SUITE_DIR/desktop/sec-center.desktop" > "$TARGET_HOME/.local/share/applications/sec-center.desktop"
-chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.local/share/applications/sec-center.desktop"
-
-echo "[4/6] Installing root watchers, udev rules, and system timers..."
-for s in "$SUITE_DIR"/sbin/*.sh; do
-    dest="/usr/local/sbin/$(basename "$s")"
-    sed -e "s|__HOME__|$TARGET_HOME|g" -e "s|__USER__|$TARGET_USER|g" "$s" > "$dest"
-    chmod 755 "$dest"
-done
-
+echo "[5/6] Installing udev rules and system timers..."
 install -d -m 755 /etc/linux-sec-suite
 [[ -f /etc/linux-sec-suite/usb-whitelist.conf ]] || echo "# Trusted USB devices (VID:PID # Description)" > /etc/linux-sec-suite/usb-whitelist.conf
-install -m 644 "$SUITE_DIR/udev/99-usb-guard.rules" /etc/udev/rules.d/
-install -m 644 "$SUITE_DIR"/systemd/system/* /etc/systemd/system/
+sed "s|__USER__|$TARGET_USER|g" "$SUITE_DIR/udev/99-usb-guard.rules" > /etc/udev/rules.d/99-usb-guard.rules
+chmod 644 /etc/udev/rules.d/99-usb-guard.rules
+
+for u in "$SUITE_DIR"/systemd/system/*; do
+    dest="/etc/systemd/system/$(basename "$u")"
+    sed "s|__USER__|$TARGET_USER|g" "$u" > "$dest"
+    chmod 644 "$dest"
+done
 
 udevadm control --reload-rules
 systemctl daemon-reload
 systemctl enable --now apt-tray-check.timer rkhunter-alert.timer sec-log-watch.timer
 
-echo "[5/6] Initializing rkhunter baseline & compiling YARA rules..."
+echo "[6/6] Initializing rkhunter baseline, YARA-X rules & user systemd units..."
 [[ -f /etc/default/rkhunter ]] && sed -i 's/^#*APT_AUTOGEN=.*/APT_AUTOGEN="true"/' /etc/default/rkhunter || true
 rkhunter --propupd >/dev/null 2>&1 || true
-su - "$TARGET_USER" -c "$TARGET_HOME/.local/bin/update-yara-rules.sh" || true
+su - "$TARGET_USER" -c "/usr/local/bin/lss update-rules" || true
 
-echo "[6/6] Enabling user systemd watchers & timers..."
 USER_UID=$(id -u "$TARGET_USER")
 sudo -u "$TARGET_USER" XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user daemon-reload
 sudo -u "$TARGET_USER" XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user enable --now \
-    dl-guard.path persistence-guard.path yara-update.timer yara-sweep.timer
+    dl-guard.path persistence-guard.path yara-update.timer yara-sweep.timer lss-tray.service
 
 echo ""
-echo "Installation complete!"
-echo "Add '~/.local/bin/trayalerts.py &' to your desktop session autostart."
-echo "(If using a minimal window manager without a panel or notification daemon, ensure a system tray and libnotify daemon are running.)"
+echo "Installation complete! (Linux Security Suite v$(cat "$SUITE_DIR/VERSION"))"
+echo "Launch the Control Center via your app menu or run: lss center"

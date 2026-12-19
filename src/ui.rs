@@ -1,0 +1,765 @@
+use crate::alerts::{
+    delete_quarantined, list_quarantined, parse_log_alerts, read_ack_offset, restore_quarantined,
+    trust_usb_device, write_ack_offset, AlertAction, AlertItem, QuarantinedFile,
+};
+use crate::config::{Paths, APP_VERSION, DEFAULT_YARA_FEED};
+use crate::guards::{run_cve_check, run_self_update, run_sweep};
+use crate::yara_engine::{compile_all_rules, update_feeds_and_compile, validate_yar_source};
+use anyhow::Result;
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
+use std::fs;
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+
+const BG_CANVAS: Color32 = Color32::from_rgb(11, 17, 32);
+const BG_SIDEBAR: Color32 = Color32::from_rgb(15, 23, 42);
+const BG_CARD: Color32 = Color32::from_rgb(22, 33, 56);
+const BG_CARD_ALT: Color32 = Color32::from_rgb(30, 41, 59);
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(51, 65, 85);
+const ACCENT_EMERALD: Color32 = Color32::from_rgb(16, 185, 129);
+const ACCENT_CYAN: Color32 = Color32::from_rgb(56, 189, 248);
+const ACCENT_AMBER: Color32 = Color32::from_rgb(245, 158, 11);
+const ACCENT_CRIMSON: Color32 = Color32::from_rgb(239, 68, 68);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(241, 245, 249);
+const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NavTab {
+    Overview,
+    Alerts,
+    Firewall,
+    Yara,
+    Schedules,
+}
+
+enum BgMsg {
+    Status(String),
+    UfwRules(String),
+    RefreshAll,
+}
+
+struct ServiceStatus {
+    name: &'static str,
+    subtitle: &'static str,
+    active: bool,
+}
+
+pub struct SecCenterApp {
+    paths: Paths,
+    tab: NavTab,
+    status_msg: String,
+    busy: bool,
+    tx: Sender<BgMsg>,
+    rx: Receiver<BgMsg>,
+    services: Vec<ServiceStatus>,
+    unread_alerts: Vec<AlertItem>,
+    log_end_offset: u64,
+    quarantine_files: Vec<QuarantinedFile>,
+    ufw_output: String,
+    ufw_action_idx: usize,
+    ufw_dir_idx: usize,
+    ufw_port_input: String,
+    yara_sources_buf: String,
+    local_yar_buf: String,
+    yara_lint_msg: Option<Result<(), String>>,
+    sweep_sched_idx: usize,
+    watched_paths_buf: String,
+}
+
+impl SecCenterApp {
+    pub fn new(paths: Paths, initial_tab: NavTab) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let mut app = Self {
+            paths,
+            tab: initial_tab,
+            status_msg: "System telemetry ready.".into(),
+            busy: false,
+            tx,
+            rx,
+            services: Vec::new(),
+            unread_alerts: Vec::new(),
+            log_end_offset: 0,
+            quarantine_files: Vec::new(),
+            ufw_output: "Click 'Refresh Rules' to inspect active UFW firewall policies.".into(),
+            ufw_action_idx: 0,
+            ufw_dir_idx: 0,
+            ufw_port_input: String::new(),
+            yara_sources_buf: String::new(),
+            local_yar_buf: String::new(),
+            yara_lint_msg: None,
+            sweep_sched_idx: 1,
+            watched_paths_buf: String::new(),
+        };
+        app.refresh_all();
+        app
+    }
+
+    fn spawn_task<F>(&mut self, start_msg: &str, f: F)
+    where
+        F: FnOnce(Paths, Sender<BgMsg>) + Send + 'static,
+    {
+        self.busy = true;
+        self.status_msg = start_msg.to_string();
+        let p = self.paths.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || f(p, tx));
+    }
+
+    fn refresh_all(&mut self) {
+        let checks = [
+            ("Download Guard", "Real-time ~/Downloads YARA & MIME filter", true, "dl-guard.path"),
+            ("Persistence Watcher", "Monitors SSH keys, autostart & shell rc", true, "persistence-guard.path"),
+            ("Incremental YARA Sweep", "Scheduled 7-day $HOME & /tmp scan", true, "yara-sweep.timer"),
+            ("YARA Feed Updater", "Pulls & compiles YARA-Forge signatures", true, "yara-update.timer"),
+            ("Rootkit Hunter", "Weekly rkhunter integrity verification", false, "rkhunter-alert.timer"),
+            ("CVE & Package Audit", "Daily security patch & CVE scanner", false, "apt-tray-check.timer"),
+            ("Auth & Port-Scan Guard", "Detects sudo/SSH brute-force & UFW bursts", false, "sec-log-watch.timer"),
+        ];
+        self.services = checks
+            .into_iter()
+            .map(|(name, subtitle, is_user, unit)| {
+                let mut cmd = Command::new("systemctl");
+                if is_user { cmd.arg("--user"); }
+                cmd.args(["is-active", unit]);
+                let active = cmd.output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "active").unwrap_or(false);
+                ServiceStatus { name, subtitle, active }
+            })
+            .collect();
+
+        let ack = read_ack_offset(&self.paths);
+        let (alerts, end_off) = parse_log_alerts(&self.paths, ack);
+        self.unread_alerts = alerts;
+        self.log_end_offset = end_off;
+        self.quarantine_files = list_quarantined(&self.paths);
+
+        self.yara_sources_buf = fs::read_to_string(&self.paths.sources_file).unwrap_or_else(|_| format!("{DEFAULT_YARA_FEED}\n"));
+        self.local_yar_buf = fs::read_to_string(&self.paths.local_yar).unwrap_or_default();
+        self.yara_lint_msg = Some(validate_yar_source(&self.local_yar_buf).map_err(|e| e.to_string()));
+
+        if let Ok(content) = fs::read_to_string(&self.paths.persist_path_unit) {
+            let lines: Vec<String> = content.lines().filter_map(|l| l.strip_prefix("PathChanged=").map(|s| s.trim().to_string())).collect();
+            self.watched_paths_buf = lines.join("\n");
+        }
+    }
+
+    fn apply_theme(&self, ctx: &egui::Context) {
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = BG_CANVAS;
+        visuals.window_fill = BG_SIDEBAR;
+        visuals.extreme_bg_color = Color32::from_rgb(8, 12, 24);
+        visuals.widgets.noninteractive.bg_fill = BG_CARD;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+        visuals.widgets.inactive.bg_fill = BG_CARD_ALT;
+        visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(41, 56, 82);
+        visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+        visuals.widgets.active.bg_fill = ACCENT_EMERALD;
+        visuals.selection.bg_fill = Color32::from_rgb(14, 116, 144);
+        ctx.set_visuals(visuals);
+    }
+
+    fn render_overview(&mut self, ui: &mut egui::Ui) {
+        let active_count = self.services.iter().filter(|s| s.active).count();
+        let total = self.services.len();
+        let all_good = active_count == total && self.unread_alerts.is_empty();
+
+        let (banner_border, badge_color, headline, subline) = if !self.unread_alerts.is_empty() {
+            (
+                ACCENT_AMBER,
+                ACCENT_AMBER,
+                format!("ATTENTION REQUIRED — {} UNREAD ALERT(S)", self.unread_alerts.len()),
+                "Review flagged security events or quarantined files in Alerts & Quarantine.".to_string(),
+            )
+        } else if all_good {
+            (
+                ACCENT_EMERALD,
+                ACCENT_EMERALD,
+                "SYSTEM PROTECTED — ALL SHIELDS ACTIVE".to_string(),
+                format!("{active_count}/{total} real-time watchers and scheduled scanners are online."),
+            )
+        } else {
+            (
+                ACCENT_AMBER,
+                ACCENT_AMBER,
+                format!("PARTIAL COVERAGE — {active_count}/{total} SHIELDS ACTIVE"),
+                "One or more systemd watchers or timers are currently inactive.".to_string(),
+            )
+        };
+
+        egui::Frame::new()
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.5, banner_border))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("[OK]").size(22.0).strong().color(badge_color));
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(headline).size(17.0).strong().color(TEXT_PRIMARY));
+                        ui.label(RichText::new(subline).size(13.0).color(TEXT_MUTED));
+                    });
+                });
+            });
+
+        ui.add_space(12.0);
+        ui.label(RichText::new("ACTIVE PROTECTION LAYERS").size(12.0).strong().color(ACCENT_CYAN));
+        ui.add_space(6.0);
+
+        egui::Grid::new("shields_grid")
+            .num_columns(2)
+            .spacing([12.0, 10.0])
+            .show(ui, |ui| {
+                for (idx, svc) in self.services.iter().enumerate() {
+                    egui::Frame::new()
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_min_width(335.0); ui.set_max_width(335.0);
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new(svc.name).strong().size(14.0).color(TEXT_PRIMARY));
+                                    ui.add(egui::Label::new(RichText::new(svc.subtitle).size(11.5).color(TEXT_MUTED)).wrap());
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let (txt, col) = if svc.active { ("ACTIVE", ACCENT_EMERALD) } else { ("INACTIVE", ACCENT_CRIMSON) };
+                                    ui.label(RichText::new(txt).strong().size(11.5).color(col));
+                                });
+                            });
+                        });
+                    if idx % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+            });
+
+        ui.add_space(14.0);
+        ui.label(RichText::new("QUICK ACTIONS & ON-DEMAND SCANS").size(12.0).strong().color(ACCENT_CYAN));
+        ui.add_space(6.0);
+
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!self.busy, egui::Button::new("> Run YARA Sweep")).clicked() {
+                self.spawn_task("Running 7-day incremental YARA sweep...", |p, tx| {
+                    let msg = run_sweep(&p).map(|h| format!("Sweep complete: {h} hit(s).")).unwrap_or_else(|e| format!("Error: {e}"));
+                    let _ = tx.send(BgMsg::Status(msg));
+                    let _ = tx.send(BgMsg::RefreshAll);
+                });
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("> Update YARA Signatures")).clicked() {
+                self.spawn_task("Pulling & compiling YARA-Forge signatures...", |p, tx| {
+                    let msg = update_feeds_and_compile(&p).unwrap_or_else(|e| format!("Error: {e}"));
+                    let _ = tx.send(BgMsg::Status(msg));
+                    let _ = tx.send(BgMsg::RefreshAll);
+                });
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("> Run CVE Audit")).clicked() {
+                self.spawn_task("Checking installed packages against CVE advisories...", |p, tx| {
+                    let msg = run_cve_check(&p, true).unwrap_or_else(|e| format!("Error: {e}"));
+                    let _ = tx.send(BgMsg::Status(msg));
+                    let _ = tx.send(BgMsg::RefreshAll);
+                });
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("> Run rkhunter Check")).clicked() {
+                self.spawn_task("Launching rkhunter check in terminal...", |_, tx| {
+                    let _ = Command::new("x-terminal-emulator").args(["-e", "sudo", "systemctl", "start", "rkhunter-alert.service"]).status();
+                    let _ = tx.send(BgMsg::Status("rkhunter check completed.".into()));
+                    let _ = tx.send(BgMsg::RefreshAll);
+                });
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("> Check Suite Updates")).clicked() {
+                self.spawn_task("Checking GitHub for Linux Security Suite updates...", |p, tx| {
+                    let msg = run_self_update(&p, false).unwrap_or_else(|e| format!("Error: {e}"));
+                    let _ = tx.send(BgMsg::Status(msg));
+                });
+            }
+        });
+    }
+
+    fn render_alerts(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("UNREAD SECURITY ALERTS").size(12.0).strong().color(ACCENT_CYAN));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(!self.unread_alerts.is_empty(), egui::Button::new("> Mark All Read")).clicked() {
+                    write_ack_offset(&self.paths, self.log_end_offset);
+                    self.unread_alerts.clear();
+                    self.status_msg = "All alerts marked read.".into();
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        if self.unread_alerts.is_empty() {
+            egui::Frame::new()
+                .fill(BG_CARD)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("No unread security alerts. Your system event queue is clear.").color(TEXT_MUTED));
+                });
+        } else {
+            let alerts_clone = self.unread_alerts.clone();
+            for item in alerts_clone {
+                let accent = if item.level == "QUARANTINED" || item.level == "ALERT" { ACCENT_CRIMSON } else { ACCENT_AMBER };
+                egui::Frame::new()
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(1.0, accent))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&item.level).strong().color(accent));
+                                    ui.label(RichText::new(format!("• {}", item.category)).strong().color(TEXT_PRIMARY));
+                                    ui.label(RichText::new(&item.timestamp).size(11.0).color(TEXT_MUTED));
+                                });
+                                ui.label(RichText::new(&item.detail).color(TEXT_PRIMARY));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                match &item.action {
+                                    Some(AlertAction::TrustUsb { vid_pid, label }) => {
+                                        if ui.button("Trust USB").clicked() {
+                                            trust_usb_device(vid_pid, label);
+                                            self.status_msg = format!("Whitelisted USB device {vid_pid}");
+                                        }
+                                    }
+                                    Some(AlertAction::SuiteUpdate) => {
+                                        if ui.button("Apply Suite Update").clicked() {
+                                            self.spawn_task("Applying suite update...", |p, tx| {
+                                                let msg = run_self_update(&p, true).unwrap_or_else(|e| format!("Error: {e}"));
+                                                let _ = tx.send(BgMsg::Status(msg));
+                                            });
+                                        }
+                                    }
+                                    Some(AlertAction::SystemUpdates) => {
+                                        if ui.button("Upgrade System").clicked() {
+                                            let cmd = "if command -v apt >/dev/null; then sudo apt update && sudo apt upgrade; elif command -v dnf >/dev/null; then sudo dnf upgrade; elif command -v pacman >/dev/null; then sudo pacman -Syu; fi; read -rp 'Done. Press Enter...'";
+                                            let _ = Command::new("x-terminal-emulator").args(["-e", "bash", "-c", cmd]).spawn();
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+        }
+
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("QUARANTINED FILES (CHMOD 000 ISOLATION)").size(12.0).strong().color(ACCENT_CYAN));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Open Folder").clicked() {
+                    let _ = Command::new("xdg-open").arg(&self.paths.quarantine_dir).spawn();
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        if self.quarantine_files.is_empty() {
+            egui::Frame::new()
+                .fill(BG_CARD)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Quarantine vault is empty.").color(TEXT_MUTED));
+                });
+        } else {
+            let q_clone = self.quarantine_files.clone();
+            for qf in q_clone {
+                egui::Frame::new()
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&qf.name).strong().color(TEXT_PRIMARY));
+                            ui.label(RichText::new(format!("({} bytes)", qf.size_bytes)).size(11.5).color(TEXT_MUTED));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("> Delete").clicked() {
+                                    let _ = delete_quarantined(&qf);
+                                    self.refresh_all();
+                                    self.status_msg = format!("Deleted {}", qf.name);
+                                }
+                                if ui.button("> Restore").clicked() {
+                                    let _ = restore_quarantined(&self.paths, &qf);
+                                    self.refresh_all();
+                                    self.status_msg = format!("Restored {} to ~/Downloads", qf.name);
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+        }
+    }
+
+    fn load_ufw(&mut self) {
+        self.spawn_task("Loading UFW firewall rules...", |_, tx| {
+            let out = if Command::new("sudo").args(["-n", "true"]).status().map(|s| s.success()).unwrap_or(false) {
+                Command::new("sudo")
+                    .args(["ufw", "status", "numbered"])
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .unwrap_or_else(|e| format!("UFW error: {e}"))
+            } else {
+                let tmp = format!("/tmp/lss_ufw_{}.txt", std::process::id());
+                let cmd = format!("sudo ufw status numbered > {tmp}");
+                let _ = Command::new("x-terminal-emulator").args(["-e", "bash", "-c", &cmd]).status();
+                let res = fs::read_to_string(&tmp).unwrap_or_else(|_| "Unable to read UFW status.".into());
+                let _ = fs::remove_file(&tmp);
+                res
+            };
+            let _ = tx.send(BgMsg::UfwRules(out));
+            let _ = tx.send(BgMsg::Status("UFW rules loaded.".into()));
+        });
+    }
+
+    fn run_ufw_cmd(&mut self, args: Vec<String>, done_msg: &'static str) {
+        self.spawn_task("Applying UFW firewall change...", move |_, tx| {
+            let mut cmd = Command::new("x-terminal-emulator");
+            cmd.args(["-e", "sudo"]);
+            cmd.args(&args);
+            let _ = cmd.status();
+            let _ = tx.send(BgMsg::Status(done_msg.into()));
+        });
+    }
+
+    fn render_firewall(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("FIREWALL POLICY & PRESETS (UFW)").size(12.0).strong().color(ACCENT_CYAN));
+        ui.add_space(6.0);
+
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!self.busy, egui::Button::new("> Refresh Rules")).clicked() {
+                self.load_ufw();
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("> Enable UFW")).clicked() {
+                self.run_ufw_cmd(vec!["ufw".into(), "--force".into(), "enable".into()], "UFW enabled.");
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("> Disable UFW")).clicked() {
+                self.run_ufw_cmd(vec!["ufw".into(), "disable".into()], "UFW disabled.");
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("> Strict Outbound")).clicked() {
+                self.run_ufw_cmd(
+                    vec![
+                        "bash".into(),
+                        "-c".into(),
+                        "ufw default deny outgoing && ufw allow out 53 && ufw allow out 80/tcp && ufw allow out 443/tcp && ufw allow out 443/udp && ufw allow out 123/udp && ufw allow out 22/tcp".into(),
+                    ],
+                    "Applied strict outbound policy.",
+                );
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("> Standard Outbound")).clicked() {
+                self.run_ufw_cmd(
+                    vec!["ufw".into(), "default".into(), "allow".into(), "outgoing".into()],
+                    "Allowed standard outbound traffic.",
+                );
+            }
+        });
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let actions = ["allow", "deny", "limit"];
+            let dirs = ["in", "out"];
+            egui::ComboBox::from_id_salt("ufw_act")
+                .selected_text(actions[self.ufw_action_idx])
+                .show_ui(ui, |ui| {
+                    for (i, a) in actions.iter().enumerate() {
+                        ui.selectable_value(&mut self.ufw_action_idx, i, *a);
+                    }
+                });
+            egui::ComboBox::from_id_salt("ufw_dir")
+                .selected_text(dirs[self.ufw_dir_idx])
+                .show_ui(ui, |ui| {
+                    for (i, d) in dirs.iter().enumerate() {
+                        ui.selectable_value(&mut self.ufw_dir_idx, i, *d);
+                    }
+                });
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ufw_port_input)
+                    .hint_text("Port/proto (e.g. 22/tcp or 443)")
+                    .desired_width(220.0),
+            );
+            if ui.button("+ Add Rule").clicked() {
+                let port = self.ufw_port_input.trim().to_string();
+                let valid = !port.is_empty() && port.chars().all(|c| c.is_ascii_alphanumeric() || "/:.".contains(c));
+                if valid {
+                    self.ufw_port_input.clear();
+                    self.run_ufw_cmd(
+                        vec!["ufw".into(), actions[self.ufw_action_idx].into(), dirs[self.ufw_dir_idx].into(), port],
+                        "Added UFW rule.",
+                    );
+                } else {
+                    self.status_msg = "Invalid port/protocol format.".into();
+                }
+            }
+        });
+
+        ui.add_space(10.0);
+        egui::Frame::new()
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                for line in self.ufw_output.clone().lines() {
+                    let trimmed = line.trim();
+                    if let Some(rest) = trimmed.strip_prefix('[') {
+                        if let Some((num_str, rule_txt)) = rest.split_once(']') {
+                            let num = num_str.trim().to_string();
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(format!("[{num}]")).monospace().color(ACCENT_CYAN));
+                                ui.label(RichText::new(rule_txt.trim()).monospace().color(TEXT_PRIMARY));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("> Delete").clicked() && num.chars().all(|c| c.is_ascii_digit()) {
+                                        self.run_ufw_cmd(
+                                            vec!["ufw".into(), "--force".into(), "delete".into(), num],
+                                            "Deleted UFW rule.",
+                                        );
+                                    }
+                                });
+                            });
+                            continue;
+                        }
+                    }
+                    ui.label(RichText::new(line).monospace().color(TEXT_MUTED));
+                }
+            });
+    }
+
+    fn render_yara(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("REMOTE YARA FEEDS (RAW .YAR OR GITHUB RELEASE API|REGEX)").size(12.0).strong().color(ACCENT_CYAN));
+        ui.add_space(4.0);
+        ui.add(
+            egui::TextEdit::multiline(&mut self.yara_sources_buf)
+                .font(egui::TextStyle::Monospace)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("CUSTOM LOCAL RULES (local_guard.yar)").size(12.0).strong().color(ACCENT_CYAN));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match &self.yara_lint_msg {
+                Some(Ok(())) => {
+                    ui.label(RichText::new("> Syntax Valid").strong().color(ACCENT_EMERALD));
+                }
+                Some(Err(err)) => {
+                    ui.label(RichText::new(format!("⚠ {err}")).color(ACCENT_CRIMSON));
+                }
+                None => {}
+            });
+        });
+        ui.add_space(4.0);
+
+        let resp = ui.add(
+            egui::TextEdit::multiline(&mut self.local_yar_buf)
+                .font(egui::TextStyle::Monospace)
+                .desired_rows(12)
+                .desired_width(f32::INFINITY),
+        );
+        if resp.changed() {
+            self.yara_lint_msg = Some(validate_yar_source(&self.local_yar_buf).map_err(|e| e.to_string()));
+        }
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!self.busy, egui::Button::new("> Save & Recompile Rules")).clicked() {
+                let _ = fs::write(&self.paths.sources_file, format!("{}\n", self.yara_sources_buf.trim()));
+                let _ = fs::write(&self.paths.local_yar, &self.local_yar_buf);
+                self.spawn_task("Compiling YARA rules...", |p, tx| {
+                    let msg = compile_all_rules(&p)
+                        .map(|n| format!("Compiled {n} YARA rule source(s) successfully."))
+                        .unwrap_or_else(|e| format!("Compile error: {e}"));
+                    let _ = tx.send(BgMsg::Status(msg));
+                });
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("> Pull Remote Feeds Now")).clicked() {
+                let _ = fs::write(&self.paths.sources_file, format!("{}\n", self.yara_sources_buf.trim()));
+                let _ = fs::write(&self.paths.local_yar, &self.local_yar_buf);
+                self.spawn_task("Fetching remote YARA feeds...", |p, tx| {
+                    let msg = update_feeds_and_compile(&p).unwrap_or_else(|e| format!("Feed error: {e}"));
+                    let _ = tx.send(BgMsg::Status(msg));
+                });
+            }
+        });
+    }
+
+    fn render_schedules(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("INCREMENTAL YARA SWEEP SCHEDULE").size(12.0).strong().color(ACCENT_CYAN));
+        ui.add_space(6.0);
+
+        let schedules = [
+            ("Daily (00:15)", "*-*-* 00:15:00"),
+            ("Weekly (Monday 00:15)", "Mon *-*-* 00:15:00"),
+            ("Monthly (1st of month 00:15)", "*-*-01 00:15:00"),
+        ];
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("sweep_sched")
+                .selected_text(schedules[self.sweep_sched_idx].0)
+                .show_ui(ui, |ui| {
+                    for (i, (label, _)) in schedules.iter().enumerate() {
+                        ui.selectable_value(&mut self.sweep_sched_idx, i, *label);
+                    }
+                });
+            if ui.button("Apply Schedule").clicked() {
+                let (label, cal) = schedules[self.sweep_sched_idx];
+                let unit = format!(
+                    "[Unit]\nDescription=Run incremental YARA sweep on schedule\n\n[Timer]\nOnCalendar={cal}\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
+                );
+                let _ = fs::write(&self.paths.sweep_timer_unit, unit);
+                let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
+                self.status_msg = format!("Sweep schedule updated to {label}.");
+            }
+        });
+
+        ui.add_space(14.0);
+        ui.label(RichText::new("MONITORED PERSISTENCE PATHS (persistence-guard.path)").size(12.0).strong().color(ACCENT_CYAN));
+        ui.add_space(4.0);
+        ui.label(RichText::new("One path per line (%h expands to your home directory):").size(12.0).color(TEXT_MUTED));
+        ui.add_space(4.0);
+
+        ui.add(
+            egui::TextEdit::multiline(&mut self.watched_paths_buf)
+                .font(egui::TextStyle::Monospace)
+                .desired_rows(8)
+                .desired_width(f32::INFINITY),
+        );
+
+        ui.add_space(8.0);
+        if ui.button("> Save Watched Paths & Reload Daemon").clicked() {
+            let entries: Vec<String> = self
+                .watched_paths_buf
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(|l| format!("PathChanged={l}"))
+                .collect();
+            let unit = format!(
+                "[Unit]\nDescription=Watch startup, SSH keys, and browser extensions\n\n[Path]\n{}\n\n[Install]\nWantedBy=default.target\n",
+                entries.join("\n")
+            );
+            let _ = fs::write(&self.paths.persist_path_unit, unit);
+            let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
+            let _ = Command::new("systemctl").args(["--user", "restart", "persistence-guard.path"]).status();
+            self.status_msg = "Monitored persistence paths updated and reloaded.".into();
+        }
+    }
+}
+
+impl eframe::App for SecCenterApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.apply_theme(ui.ctx());
+
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                BgMsg::Status(s) => {
+                    self.status_msg = s;
+                    self.busy = false;
+                }
+                BgMsg::UfwRules(rules) => {
+                    self.ufw_output = rules;
+                }
+                BgMsg::RefreshAll => {
+                    self.refresh_all();
+                }
+            }
+        }
+
+        egui::Panel::left("nav_sidebar")
+            .resizable(false)
+            .default_size(215.0)
+            .show(ui, |ui| {
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("[*]").size(16.0).strong().color(ACCENT_EMERALD));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Linux Security").strong().size(15.0).color(TEXT_PRIMARY));
+                        ui.label(RichText::new(format!("Suite v{APP_VERSION}")).size(11.0).color(ACCENT_CYAN));
+                    });
+                });
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                let alert_label = if self.unread_alerts.is_empty() {
+                    "> Alerts & Quarantine".to_string()
+                } else {
+                    format!("> Alerts ({})", self.unread_alerts.len())
+                };
+
+                let nav_items = [
+                    (NavTab::Overview, "> Overview & Scans".to_string()),
+                    (NavTab::Alerts, alert_label),
+                    (NavTab::Firewall, "> Firewall (UFW)".to_string()),
+                    (NavTab::Yara, "> YARA Threat Intel".to_string()),
+                    (NavTab::Schedules, "> Watchers & Schedules".to_string()),
+                ];
+
+                for (tab_id, label) in nav_items {
+                    let selected = self.tab == tab_id;
+                    let text = if selected {
+                        RichText::new(label).strong().color(ACCENT_EMERALD)
+                    } else {
+                        RichText::new(label).color(TEXT_PRIMARY)
+                    };
+                    if ui.selectable_label(selected, text).clicked() {
+                        self.tab = tab_id;
+                    }
+                    ui.add_space(4.0);
+                }
+
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.add_space(10.0);
+                    if ui.button("> Refresh Telemetry").clicked() {
+                        self.refresh_all();
+                        self.status_msg = "Telemetry refreshed.".into();
+                    }
+                });
+            });
+
+        egui::Panel::bottom("status_footer").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if self.busy {
+                    ui.spinner();
+                }
+                ui.label(RichText::new(&self.status_msg).size(12.0).color(TEXT_MUTED));
+            });
+        });
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(6.0);
+                match self.tab {
+                    NavTab::Overview => self.render_overview(ui),
+                    NavTab::Alerts => self.render_alerts(ui),
+                    NavTab::Firewall => self.render_firewall(ui),
+                    NavTab::Yara => self.render_yara(ui),
+                    NavTab::Schedules => self.render_schedules(ui),
+                }
+            });
+        });
+    }
+}
+
+pub fn launch_center(paths: Paths, initial_tab: NavTab) -> Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([960.0, 640.0])
+            .with_min_inner_size([780.0, 520.0])
+            .with_title("Linux Security Suite — Control Center"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Linux Security Suite",
+        options,
+        Box::new(move |_cc| Ok(Box::new(SecCenterApp::new(paths, initial_tab)))),
+    )
+    .map_err(|e| anyhow::anyhow!("GUI error: {e}"))
+}

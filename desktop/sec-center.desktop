@@ -2,7 +2,7 @@
 Type=Application
 Name=Security Control Center
 Comment=Manage UFW firewall rules, YARA signatures, and system security scans
-Exec=__HOME__/.local/bin/sec-center.py
+Exec=/usr/local/bin/lss center
 Icon=security-high
 Terminal=false
 Categories=System;Security;Settings;
