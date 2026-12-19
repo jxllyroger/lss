@@ -4,6 +4,7 @@ After=graphical-session.target
 
 [Service]
 Type=simple
+ExecStartPre=/bin/sleep 3
 ExecStart=/usr/local/bin/lss tray
 Restart=on-failure
 RestartSec=3

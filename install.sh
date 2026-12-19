@@ -17,7 +17,7 @@ SUITE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 echo "[1/6] Installing minimal system tools (ufw, rkhunter, libnotify)..."
 if command -v apt-get >/dev/null 2>&1; then
     apt-get update -qq
-    apt-get install -y --no-upgrade --no-install-recommends ufw rkhunter libnotify-bin debsecan git
+    apt-get install -y --no-upgrade --no-install-recommends ufw rkhunter libnotify-bin debsecan git snixembed
 elif command -v dnf >/dev/null 2>&1; then
     dnf install -y ufw rkhunter libnotify git
 elif command -v pacman >/dev/null 2>&1; then

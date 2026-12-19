@@ -1,5 +1,5 @@
 use crate::alerts::{parse_log_alerts, read_ack_offset, write_ack_offset};
-use crate::config::Paths;
+use crate::config::{send_notification, Paths};
 use anyhow::Result;
 use ksni::blocking::TrayMethods;
 use ksni::{MenuItem, Status, ToolTip};
@@ -15,31 +15,17 @@ struct LssTray {
 }
 
 impl ksni::Tray for LssTray {
-    fn id(&self) -> String {
-        "linux-sec-suite-tray".into()
-    }
+    fn id(&self) -> String { "linux-sec-suite-tray".into() }
 
     fn icon_name(&self) -> String {
-        let count = *self.unread_count.lock().unwrap();
-        if count > 0 {
-            "dialog-warning".into()
-        } else {
-            "security-high".into()
-        }
+        if *self.unread_count.lock().unwrap() > 0 { "dialog-warning".into() } else { "security-high".into() }
     }
 
     fn status(&self) -> Status {
-        let count = *self.unread_count.lock().unwrap();
-        if count > 0 {
-            Status::NeedsAttention
-        } else {
-            Status::Passive
-        }
+        if *self.unread_count.lock().unwrap() > 0 { Status::NeedsAttention } else { Status::Passive }
     }
 
-    fn title(&self) -> String {
-        "Linux Security Suite".into()
-    }
+    fn title(&self) -> String { "Linux Security Suite".into() }
 
     fn tool_tip(&self) -> ToolTip {
         let count = *self.unread_count.lock().unwrap();
@@ -62,9 +48,7 @@ impl ksni::Tray for LssTray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = Command::new("/usr/local/bin/lss")
-            .args(["center", "--tab", "alerts"])
-            .spawn();
+        let _ = Command::new("/usr/local/bin/lss").args(["center", "--tab", "alerts"]).spawn();
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -72,39 +56,24 @@ impl ksni::Tray for LssTray {
         let count = *self.unread_count.lock().unwrap();
         vec![
             StandardItem {
-                label: if count > 0 {
-                    format!("Open Alert Center ({count} unread)")
-                } else {
-                    "Open Alert Center".into()
-                },
+                label: if count > 0 { format!("Open Alert Center ({count} unread)") } else { "Open Alert Center".into() },
                 icon_name: "dialog-warning".into(),
-                activate: Box::new(|_| {
-                    let _ = Command::new("/usr/local/bin/lss")
-                        .args(["center", "--tab", "alerts"])
-                        .spawn();
-                }),
+                activate: Box::new(|_| { let _ = Command::new("/usr/local/bin/lss").args(["center", "--tab", "alerts"]).spawn(); }),
                 ..Default::default()
-            }
-            .into(),
+            }.into(),
             StandardItem {
                 label: "Open Security Control Center".into(),
                 icon_name: "security-high".into(),
-                activate: Box::new(|_| {
-                    let _ = Command::new("/usr/local/bin/lss").arg("center").spawn();
-                }),
+                activate: Box::new(|_| { let _ = Command::new("/usr/local/bin/lss").arg("center").spawn(); }),
                 ..Default::default()
-            }
-            .into(),
+            }.into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Run Incremental YARA Sweep".into(),
                 icon_name: "system-search".into(),
-                activate: Box::new(|_| {
-                    let _ = Command::new("/usr/local/bin/lss").arg("sweep").spawn();
-                }),
+                activate: Box::new(|_| { let _ = Command::new("/usr/local/bin/lss").arg("sweep").spawn(); }),
                 ..Default::default()
-            }
-            .into(),
+            }.into(),
             StandardItem {
                 label: "Mark All Alerts Read".into(),
                 icon_name: "edit-clear".into(),
@@ -116,16 +85,14 @@ impl ksni::Tray for LssTray {
                     *this.latest_summary.lock().unwrap() = String::new();
                 }),
                 ..Default::default()
-            }
-            .into(),
+            }.into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit Tray Applet".into(),
                 icon_name: "application-exit".into(),
                 activate: Box::new(|_| std::process::exit(0)),
                 ..Default::default()
-            }
-            .into(),
+            }.into(),
         ]
     }
 }
@@ -140,16 +107,28 @@ pub fn run_tray(paths: Paths) -> Result<()> {
         paths: paths.clone(),
     };
 
-    let handle = tray.spawn()?;
+    let handle = match tray.spawn() {
+        Ok(h) => Some(h),
+        Err(_) => {
+            if Command::new("snixembed").spawn().is_ok() {
+                thread::sleep(Duration::from_millis(600));
+            }
+            LssTray {
+                unread_count: Arc::clone(&unread_count),
+                latest_summary: Arc::clone(&latest_summary),
+                paths: paths.clone(),
+            }.spawn().ok()
+        }
+    };
+    if handle.is_none() {
+        eprintln!("StatusNotifierWatcher unavailable; running in D-Bus notification fallback mode.");
+    }
 
     loop {
         let ack = read_ack_offset(&paths);
         let (items, _) = parse_log_alerts(&paths, ack);
         let new_count = items.len();
-        let top_msg = items
-            .first()
-            .map(|i| format!("[{}] {}", i.category, i.detail))
-            .unwrap_or_default();
+        let top_msg = items.first().map(|i| format!("[{}] {}", i.category, i.detail)).unwrap_or_default();
 
         let prev_count = {
             let mut c = unread_count.lock().unwrap();
@@ -157,10 +136,14 @@ pub fn run_tray(paths: Paths) -> Result<()> {
             *c = new_count;
             old
         };
-        *latest_summary.lock().unwrap() = top_msg;
+        *latest_summary.lock().unwrap() = top_msg.clone();
 
         if new_count != prev_count {
-            handle.update(|_| {});
+            if let Some(ref h) = handle {
+                h.update(|_| {});
+            } else if new_count > prev_count && !top_msg.is_empty() {
+                send_notification(&format!("Security Alert ({new_count} unread)"), &top_msg, true);
+            }
         }
         thread::sleep(Duration::from_secs(2));
     }
