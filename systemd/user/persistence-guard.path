@@ -1,11 +1,14 @@
 [Unit]
-Description=Watch XDG autostart, SSH keys, and browser extensions
+Description=Watch XDG autostart, systemd user units, SSH keys, and shell rc
 
 [Path]
 PathChanged=%h/.config/openbox/autostart
 PathChanged=%h/.config/autostart
+PathChanged=%h/.config/systemd/user
 PathChanged=%h/.ssh/authorized_keys
 PathChanged=%h/.bashrc
+PathChanged=%h/.zshrc
+PathChanged=%h/.profile
 PathChanged=%h/.mozilla/extensions
 
 [Install]

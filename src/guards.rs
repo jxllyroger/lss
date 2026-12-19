@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 use walkdir::WalkDir;
@@ -128,12 +128,19 @@ pub fn run_sweep(paths: &Paths) -> Result<usize> {
     let cutoff = SystemTime::now() - Duration::from_secs(7 * 86400);
     let mut hit_count = 0usize;
 
-    for root in [paths.home.as_path(), Path::new("/tmp")] {
+    let scan_roots = [
+        paths.downloads.clone(),
+        paths.home.join("Desktop"),
+        paths.home.join(".local/share"),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/var/tmp"),
+    ];
+    for root in &scan_roots {
         if !root.exists() { continue; }
         let walker = WalkDir::new(root).same_file_system(true).into_iter().filter_entry(|e| {
             let p = e.path();
             if p.starts_with(&paths.quarantine_dir) { return false; }
-            if e.depth() > 0 && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')) {
+            if e.depth() > 1 && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')) {
                 return false;
             }
             true

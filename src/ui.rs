@@ -39,9 +39,12 @@ enum BgMsg {
     RefreshAll,
 }
 
+#[derive(Clone)]
 struct ServiceStatus {
     name: &'static str,
     subtitle: &'static str,
+    is_user: bool,
+    unit: &'static str,
     active: bool,
 }
 
@@ -54,6 +57,8 @@ pub struct SecCenterApp {
     rx: Receiver<BgMsg>,
     services: Vec<ServiceStatus>,
     unread_alerts: Vec<AlertItem>,
+    all_alerts: Vec<AlertItem>,
+    show_all_alerts: bool,
     log_end_offset: u64,
     quarantine_files: Vec<QuarantinedFile>,
     ufw_output: String,
@@ -79,6 +84,8 @@ impl SecCenterApp {
             rx,
             services: Vec::new(),
             unread_alerts: Vec::new(),
+            all_alerts: Vec::new(),
+            show_all_alerts: false,
             log_end_offset: 0,
             quarantine_files: Vec::new(),
             ufw_output: "Click 'Refresh Rules' to inspect active UFW firewall policies.".into(),
@@ -123,13 +130,15 @@ impl SecCenterApp {
                 if is_user { cmd.arg("--user"); }
                 cmd.args(["is-active", unit]);
                 let active = cmd.output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "active").unwrap_or(false);
-                ServiceStatus { name, subtitle, active }
+                ServiceStatus { name, subtitle, is_user, unit, active }
             })
             .collect();
 
         let ack = read_ack_offset(&self.paths);
         let (alerts, end_off) = parse_log_alerts(&self.paths, ack);
+        let (history, _) = parse_log_alerts(&self.paths, 0);
         self.unread_alerts = alerts;
+        self.all_alerts = history;
         self.log_end_offset = end_off;
         self.quarantine_files = list_quarantined(&self.paths);
 
@@ -212,7 +221,7 @@ impl SecCenterApp {
             .num_columns(2)
             .spacing([12.0, 10.0])
             .show(ui, |ui| {
-                for (idx, svc) in self.services.iter().enumerate() {
+                for (idx, svc) in self.services.clone().into_iter().enumerate() {
                     egui::Frame::new()
                         .fill(BG_CARD)
                         .stroke(Stroke::new(1.0, BORDER_SUBTLE))
@@ -226,6 +235,19 @@ impl SecCenterApp {
                                     ui.add(egui::Label::new(RichText::new(svc.subtitle).size(11.5).color(TEXT_MUTED)).wrap());
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("Restart").clicked() {
+                                        let unit = svc.unit;
+                                        let is_user = svc.is_user;
+                                        self.spawn_task(&format!("Restarting {unit}..."), move |_, tx| {
+                                            if is_user {
+                                                let _ = Command::new("systemctl").args(["--user", "restart", unit]).status();
+                                            } else {
+                                                let _ = Command::new("x-terminal-emulator").args(["-e", "sudo", "systemctl", "restart", unit]).status();
+                                            }
+                                            let _ = tx.send(BgMsg::Status(format!("Restarted {unit}.")));
+                                            let _ = tx.send(BgMsg::RefreshAll);
+                                        });
+                                    }
                                     let (txt, col) = if svc.active { ("ACTIVE", ACCENT_EMERALD) } else { ("INACTIVE", ACCENT_CRIMSON) };
                                     ui.label(RichText::new(txt).strong().size(11.5).color(col));
                                 });
@@ -281,8 +303,13 @@ impl SecCenterApp {
 
     fn render_alerts(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("UNREAD SECURITY ALERTS").size(12.0).strong().color(ACCENT_CYAN));
+            let title = if self.show_all_alerts { "ALL SECURITY EVENT HISTORY" } else { "UNREAD SECURITY ALERTS" };
+            ui.label(RichText::new(title).size(12.0).strong().color(ACCENT_CYAN));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let toggle_lbl = if self.show_all_alerts { "Show Unread Only" } else { "Show Full History" };
+                if ui.button(toggle_lbl).clicked() {
+                    self.show_all_alerts = !self.show_all_alerts;
+                }
                 if ui.add_enabled(!self.unread_alerts.is_empty(), egui::Button::new("> Mark All Read")).clicked() {
                     write_ack_offset(&self.paths, self.log_end_offset);
                     self.unread_alerts.clear();
@@ -292,7 +319,8 @@ impl SecCenterApp {
         });
         ui.add_space(6.0);
 
-        if self.unread_alerts.is_empty() {
+        let active_list = if self.show_all_alerts { &self.all_alerts } else { &self.unread_alerts };
+        if active_list.is_empty() {
             egui::Frame::new()
                 .fill(BG_CARD)
                 .corner_radius(CornerRadius::same(8))
@@ -301,7 +329,7 @@ impl SecCenterApp {
                     ui.label(RichText::new("No unread security alerts. Your system event queue is clear.").color(TEXT_MUTED));
                 });
         } else {
-            let alerts_clone = self.unread_alerts.clone();
+            let alerts_clone = active_list.clone();
             for item in alerts_clone {
                 let accent = if item.level == "QUARANTINED" || item.level == "ALERT" { ACCENT_CRIMSON } else { ACCENT_AMBER };
                 egui::Frame::new()
@@ -342,6 +370,47 @@ impl SecCenterApp {
                                         }
                                     }
                                     _ => {}
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+        }
+
+        ui.add_space(14.0);
+        ui.label(RichText::new("TRUSTED USB WHITELIST (/etc/linux-sec-suite/usb-whitelist.conf)").size(12.0).strong().color(ACCENT_CYAN));
+        ui.add_space(6.0);
+        let wl_entries: Vec<String> = fs::read_to_string("/etc/linux-sec-suite/usb-whitelist.conf")
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        if wl_entries.is_empty() {
+            egui::Frame::new()
+                .fill(BG_CARD)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("No trusted USB devices configured.").color(TEXT_MUTED));
+                });
+        } else {
+            for entry in wl_entries {
+                let vid_pid = entry.split_whitespace().next().unwrap_or("").to_string();
+                egui::Frame::new()
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&entry).monospace().color(TEXT_PRIMARY));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Revoke").clicked() && vid_pid.chars().all(|c| c.is_ascii_hexdigit() || c == ':') {
+                                    let cmd = format!("sudo sed -i '/^{vid_pid}/d' /etc/linux-sec-suite/usb-whitelist.conf");
+                                    let _ = Command::new("x-terminal-emulator").args(["-e", "bash", "-c", &cmd]).spawn();
+                                    self.status_msg = format!("Revoked USB whitelist entry {vid_pid}");
                                 }
                             });
                         });

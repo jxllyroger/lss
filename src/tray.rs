@@ -3,7 +3,7 @@ use crate::config::{send_notification, Paths};
 use anyhow::Result;
 use ksni::blocking::TrayMethods;
 use ksni::{MenuItem, Status, ToolTip};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -97,32 +97,21 @@ impl ksni::Tray for LssTray {
     }
 }
 
+fn spawn_tray_instance(unread: &Arc<Mutex<usize>>, summary: &Arc<Mutex<String>>, paths: &Paths) -> Option<ksni::blocking::Handle<LssTray>> {
+    LssTray {
+        unread_count: Arc::clone(unread),
+        latest_summary: Arc::clone(summary),
+        paths: paths.clone(),
+    }.spawn().ok()
+}
+
 pub fn run_tray(paths: Paths) -> Result<()> {
     let unread_count = Arc::new(Mutex::new(0usize));
     let latest_summary = Arc::new(Mutex::new(String::new()));
 
-    let tray = LssTray {
-        unread_count: Arc::clone(&unread_count),
-        latest_summary: Arc::clone(&latest_summary),
-        paths: paths.clone(),
-    };
-
-    let handle = match tray.spawn() {
-        Ok(h) => Some(h),
-        Err(_) => {
-            if Command::new("snixembed").spawn().is_ok() {
-                thread::sleep(Duration::from_millis(600));
-            }
-            LssTray {
-                unread_count: Arc::clone(&unread_count),
-                latest_summary: Arc::clone(&latest_summary),
-                paths: paths.clone(),
-            }.spawn().ok()
-        }
-    };
-    if handle.is_none() {
-        eprintln!("StatusNotifierWatcher unavailable; running in D-Bus notification fallback mode.");
-    }
+    // Try registering immediately if a native StatusNotifierWatcher (KDE/Waybar/Xfce) is active
+    let mut handle = spawn_tray_instance(&unread_count, &latest_summary, &paths);
+    let mut snix_child: Option<Child> = None;
 
     loop {
         let ack = read_ack_offset(&paths);
@@ -137,6 +126,20 @@ pub fn run_tray(paths: Paths) -> Result<()> {
             old
         };
         *latest_summary.lock().unwrap() = top_msg.clone();
+
+        if new_count > 0 && handle.is_none() {
+            if let Ok(child) = Command::new("snixembed").spawn() {
+                snix_child = Some(child);
+                thread::sleep(Duration::from_millis(500));
+                handle = spawn_tray_instance(&unread_count, &latest_summary, &paths);
+            }
+        } else if new_count == 0 && snix_child.is_some() {
+            handle = None;
+            if let Some(mut child) = snix_child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
 
         if new_count != prev_count {
             if let Some(ref h) = handle {
