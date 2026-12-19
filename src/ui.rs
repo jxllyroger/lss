@@ -62,6 +62,7 @@ pub struct SecCenterApp {
     scan_auto_quarantine: bool,
     scan_report: Option<ScanReport>,
     hash_sig_count: usize,
+    system_users: Vec<(String, String)>,
     unread_alerts: Vec<AlertItem>,
     all_alerts: Vec<AlertItem>,
     show_all_alerts: bool,
@@ -93,6 +94,7 @@ impl SecCenterApp {
             scan_auto_quarantine: false,
             scan_report: None,
             hash_sig_count: 0,
+            system_users: Vec::new(),
             unread_alerts: Vec::new(),
             all_alerts: Vec::new(),
             show_all_alerts: false,
@@ -152,6 +154,21 @@ impl SecCenterApp {
         self.log_end_offset = end_off;
         self.quarantine_files = list_quarantined(&self.paths);
         self.hash_sig_count = load_hash_db(&self.paths).len();
+        self.system_users = fs::read_to_string("/etc/passwd")
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let parts: Vec<&str> = l.split(':').collect();
+                if parts.len() >= 6 {
+                    let uid: u32 = parts[2].parse().ok()?;
+                    let home = parts[5];
+                    if (1000..65534).contains(&uid) && std::path::Path::new(home).exists() {
+                        return Some((parts[0].to_string(), home.to_string()));
+                    }
+                }
+                None
+            })
+            .collect();
 
         self.yara_sources_buf = fs::read_to_string(&self.paths.sources_file).unwrap_or_else(|_| format!("{DEFAULT_YARA_FEED}\n"));
         self.local_yar_buf = fs::read_to_string(&self.paths.local_yar).unwrap_or_default();
@@ -338,6 +355,14 @@ impl SecCenterApp {
             }
             if ui.small_button("/media").clicked() {
                 self.scan_path_input = "/media".to_string();
+            }
+            if ui.small_button("/home").clicked() {
+                self.scan_path_input = "/home".to_string();
+            }
+            for (uname, uhome) in &self.system_users {
+                if ui.small_button(format!("User: {uname}")).clicked() {
+                    self.scan_path_input = uhome.clone();
+                }
             }
         });
 
@@ -954,8 +979,14 @@ impl eframe::App for SecCenterApp {
 }
 
 pub fn launch_center(paths: Paths, initial_tab: NavTab) -> Result<()> {
+    let icon = egui::IconData {
+        rgba: include_bytes!("../assets/lss-icon.rgba").to_vec(),
+        width: 128,
+        height: 128,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(std::sync::Arc::new(icon))
             .with_inner_size([960.0, 640.0])
             .with_min_inner_size([780.0, 520.0])
             .with_title("Linux Security Suite — Control Center"),

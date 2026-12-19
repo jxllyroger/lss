@@ -74,6 +74,8 @@ fi
 install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR/VERSION" "$TARGET_HOME/.config/linux-sec-suite/VERSION"
 install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR"/systemd/user/* "$TARGET_HOME/.config/systemd/user/"
 install -m 644 -o "$TARGET_USER" -g "$TARGET_USER" "$SUITE_DIR/desktop/sec-center.desktop" "$TARGET_HOME/.local/share/applications/sec-center.desktop"
+install -d -m 755 /usr/share/icons/hicolor/128x128/apps
+install -m 644 "$SUITE_DIR/assets/lss-icon.png" /usr/share/icons/hicolor/128x128/apps/linux-sec-suite.png
 
 echo "[5/6] Installing udev rules and system timers..."
 install -d -m 755 /etc/linux-sec-suite

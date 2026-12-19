@@ -3,6 +3,6 @@ Type=Application
 Name=Security Control Center
 Comment=Manage UFW firewall rules, YARA signatures, and system security scans
 Exec=/usr/local/bin/lss center
-Icon=security-high
+Icon=linux-sec-suite
 Terminal=false
 Categories=System;Security;Settings;
