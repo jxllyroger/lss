@@ -1,5 +1,5 @@
 use crate::config::{append_log, send_notification, Paths, APP_VERSION, RAW_VERSION_URL, REPO_GIT_URL};
-use crate::yara_engine::{load_compiled_rules, scan_bytes, scan_file};
+use crate::yara_engine::{load_compiled_rules, load_hash_db, scan_bytes, scan_file};
 use anyhow::{anyhow, Result};
 use chrono::Local;
 use regex::Regex;
@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 use walkdir::WalkDir;
@@ -49,7 +49,13 @@ pub fn run_dl_guard(paths: &Paths) -> Result<()> {
         }
 
         let mime = infer::get(&data).map(|t| t.mime_type()).unwrap_or("application/octet-stream");
-        let mut hits = scan_bytes(&rules, &data);
+        let hash_db = load_hash_db(paths);
+        let raw_sha = sha.split('-').next().unwrap_or("");
+        let mut hits = Vec::new();
+        if hash_db.contains(raw_sha) {
+            hits.push("MalwareBazaar.SHA256".to_string());
+        }
+        hits.extend(scan_bytes(&rules, &data));
         if hits.is_empty() && (meta.len() / 1_048_576) <= 250 {
             hits = scan_archive_bytes(&rules, &data, mime, fname);
         }
@@ -319,4 +325,84 @@ pub fn run_self_update(paths: &Paths, apply: bool) -> Result<String> {
     if !status.success() { return Err(anyhow!("Installer returned non-zero exit code")); }
     send_notification("Linux Security Suite", &format!("Updated to version {remote}"), false);
     Ok(format!("UPDATED to {remote}"))
+}
+
+#[derive(Clone, Debug)]
+pub struct ScanHit {
+    pub path: PathBuf,
+    pub reasons: Vec<String>,
+    pub quarantined: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ScanReport {
+    pub files_scanned: usize,
+    pub hits: Vec<ScanHit>,
+}
+
+pub fn quarantine_path(paths: &Paths, path: &Path) -> Result<()> {
+    paths.ensure_user_dirs()?;
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("threat.bin");
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o000));
+    let stamp = Local::now().format("%Y%m%d_%H%M%S");
+    let dest = paths.quarantine_dir.join(format!("{stamp}_{fname}"));
+    fs::rename(path, dest)?;
+    Ok(())
+}
+
+pub fn scan_target(paths: &Paths, target: &Path, auto_quarantine: bool) -> Result<ScanReport> {
+    paths.ensure_user_dirs()?;
+    if !target.exists() {
+        return Err(anyhow!("Target path does not exist: {}", target.display()));
+    }
+    let rules = load_compiled_rules(paths)?;
+    let hash_db = load_hash_db(paths);
+    let mut files_scanned = 0usize;
+    let mut hits = Vec::new();
+
+    let walker = WalkDir::new(target).into_iter().filter_entry(|e| !e.path().starts_with(&paths.quarantine_dir));
+    for entry in walker.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        if matches!(p.extension().and_then(|x| x.to_str()), Some("yar" | "yara" | "yarac")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue; };
+        if meta.len() > 250 * 1_048_576 {
+            continue;
+        }
+        let Ok(data) = fs::read(p) else { continue; };
+        files_scanned += 1;
+
+        let mut hasher = Sha256::new();
+        hasher.update(&data);
+        let hex = format!("{:x}", hasher.finalize());
+
+        let mut reasons = Vec::new();
+        if hash_db.contains(&hex) {
+            reasons.push("MalwareBazaar.SHA256".to_string());
+        }
+        reasons.extend(scan_bytes(&rules, &data));
+        if reasons.is_empty() {
+            let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let mime = infer::get(&data).map(|t| t.mime_type()).unwrap_or("application/octet-stream");
+            reasons.extend(scan_archive_bytes(&rules, &data, mime, fname));
+        }
+
+        if !reasons.is_empty() {
+            let mut quarantined = false;
+            let hit_str = reasons.join(", ");
+            if auto_quarantine && quarantine_path(paths, p).is_ok() {
+                quarantined = true;
+                let _ = append_log(&paths.log_file, "QUARANTINED", &format!("SCAN=({hit_str})"), &format!("FILE={}", p.display()));
+            } else {
+                let _ = append_log(&paths.log_file, "ALERT", &format!("SCAN=({hit_str})"), &format!("FILE={}", p.display()));
+            }
+            hits.push(ScanHit { path: p.to_path_buf(), reasons, quarantined });
+        }
+    }
+
+    Ok(ScanReport { files_scanned, hits })
 }

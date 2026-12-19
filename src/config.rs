@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO_GIT_URL: &str = "https://github.com/jxllyroger/lss.git";
 pub const RAW_VERSION_URL: &str = "https://raw.githubusercontent.com/jxllyroger/lss/main/VERSION";
-pub const DEFAULT_YARA_FEED: &str = "https://https://github.com/repos/YARAHQ/yara-forge/releases/latest|core.*\\.zip";
+pub const DEFAULT_YARA_FEED: &str = "https://api.github.com/repos/YARAHQ/yara-forge/releases/latest|core.*\\.zip";
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -17,6 +17,7 @@ pub struct Paths {
     pub yara_feeds_dir: PathBuf,
     pub local_yar: PathBuf,
     pub combined_yarac: PathBuf,
+    pub hash_db_file: PathBuf,
     pub quarantine_dir: PathBuf,
     pub state_dir: PathBuf,
     pub log_file: PathBuf,
@@ -49,6 +50,7 @@ impl Paths {
             yara_feeds_dir: yara_dir.join("feeds"),
             local_yar: yara_dir.join("local_guard.yar"),
             combined_yarac: yara_dir.join("combined.yarac"),
+            hash_db_file: yara_dir.join("malwarebazaar.sha256"),
             yara_dir,
             quarantine_dir: local_share.join("dl-guard-quarantine"),
             log_file: state_dir.join("dl-guard.log"),

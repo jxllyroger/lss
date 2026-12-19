@@ -28,7 +28,13 @@ enum Commands {
     Tray,
     /// Scan ~/Downloads for threats and quarantine hits
     DlGuard,
-    /// Run incremental 7-day YARA sweep across $HOME and /tmp
+    /// Scan a specific file or directory with YARA-X and MalwareBazaar hashes
+    Scan {
+        path: std::path::PathBuf,
+        #[arg(long)]
+        quarantine: bool,
+    },
+    /// Run incremental 7-day YARA sweep across drop directories
     Sweep,
     /// Fetch remote YARA feeds and recompile combined.yarac
     UpdateRules,
@@ -61,6 +67,7 @@ fn main() -> anyhow::Result<()> {
     match cli.command.unwrap_or(Commands::Center { tab: "overview".into() }) {
         Commands::Center { tab } => {
             let nav = match tab.to_lowercase().as_str() {
+                "scan" | "scanner" => NavTab::Scanner,
                 "alerts" | "quarantine" => NavTab::Alerts,
                 "firewall" | "ufw" => NavTab::Firewall,
                 "yara" => NavTab::Yara,
@@ -71,6 +78,13 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::Tray => tray::run_tray(paths)?,
         Commands::DlGuard => guards::run_dl_guard(&paths)?,
+        Commands::Scan { path, quarantine } => {
+            let rep = guards::scan_target(&paths, &path, quarantine)?;
+            println!("Scanned {} file(s): {} threat(s) found.", rep.files_scanned, rep.hits.len());
+            for h in rep.hits {
+                println!("  [{}] {} ({})", if h.quarantined { "QUARANTINED" } else { "DETECTED" }, h.path.display(), h.reasons.join(", "));
+            }
+        }
         Commands::Sweep => {
             let hits = guards::run_sweep(&paths)?;
             println!("Sweep complete ({hits} hit(s)).");

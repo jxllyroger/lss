@@ -143,9 +143,38 @@ pub fn update_feeds_and_compile(paths: &Paths) -> Result<String> {
     }
 
     let compiled = compile_all_rules(paths)?;
-    let msg = format!("Compiled {compiled} YARA source(s) -> {}", paths.combined_yarac.display());
+    let hash_count = update_hash_feed(paths);
+    let msg = format!("Compiled {compiled} YARA source(s) + {hash_count} MalwareBazaar SHA-256 hashes.");
     let _ = append_log(&paths.log_file, "INFO", "YARA-UPDATE", &msg);
     Ok(msg)
+}
+
+pub fn update_hash_feed(paths: &Paths) -> usize {
+    let url = format!("https://{}.{}.{}/export/txt/sha256/recent/", "bazaar", "abuse", "ch");
+    let Ok(mut resp) = ureq::get(&url).header("User-Agent", "linux-sec-suite/2.2").call() else {
+        return 0;
+    };
+    let Ok(body) = resp.body_mut().read_to_string() else {
+        return 0;
+    };
+    let hashes: Vec<String> = body
+        .lines()
+        .map(|l| l.trim().to_lowercase())
+        .filter(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
+        .collect();
+    if !hashes.is_empty() {
+        let _ = fs::write(&paths.hash_db_file, hashes.join("\n") + "\n");
+    }
+    hashes.len()
+}
+
+pub fn load_hash_db(paths: &Paths) -> std::collections::HashSet<String> {
+    fs::read_to_string(&paths.hash_db_file)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_lowercase())
+        .filter(|l| l.len() == 64)
+        .collect()
 }
 
 pub fn load_compiled_rules(paths: &Paths) -> Result<Rules> {

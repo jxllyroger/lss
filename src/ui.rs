@@ -3,8 +3,8 @@ use crate::alerts::{
     trust_usb_device, write_ack_offset, AlertAction, AlertItem, QuarantinedFile,
 };
 use crate::config::{Paths, APP_VERSION, DEFAULT_YARA_FEED};
-use crate::guards::{run_cve_check, run_self_update, run_sweep};
-use crate::yara_engine::{compile_all_rules, update_feeds_and_compile, validate_yar_source};
+use crate::guards::{quarantine_path, run_cve_check, run_self_update, run_sweep, scan_target, ScanReport};
+use crate::yara_engine::{compile_all_rules, load_hash_db, update_feeds_and_compile, validate_yar_source};
 use anyhow::Result;
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use std::fs;
@@ -27,6 +27,7 @@ const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
     Overview,
+    Scanner,
     Alerts,
     Firewall,
     Yara,
@@ -36,6 +37,7 @@ pub enum NavTab {
 enum BgMsg {
     Status(String),
     UfwRules(String),
+    ScanDone(Result<ScanReport, String>),
     RefreshAll,
 }
 
@@ -56,6 +58,10 @@ pub struct SecCenterApp {
     tx: Sender<BgMsg>,
     rx: Receiver<BgMsg>,
     services: Vec<ServiceStatus>,
+    scan_path_input: String,
+    scan_auto_quarantine: bool,
+    scan_report: Option<ScanReport>,
+    hash_sig_count: usize,
     unread_alerts: Vec<AlertItem>,
     all_alerts: Vec<AlertItem>,
     show_all_alerts: bool,
@@ -76,13 +82,17 @@ impl SecCenterApp {
     pub fn new(paths: Paths, initial_tab: NavTab) -> Self {
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
-            paths,
+            paths: paths.clone(),
             tab: initial_tab,
             status_msg: "System telemetry ready.".into(),
             busy: false,
             tx,
             rx,
             services: Vec::new(),
+            scan_path_input: paths.downloads.to_string_lossy().to_string(),
+            scan_auto_quarantine: false,
+            scan_report: None,
+            hash_sig_count: 0,
             unread_alerts: Vec::new(),
             all_alerts: Vec::new(),
             show_all_alerts: false,
@@ -141,6 +151,7 @@ impl SecCenterApp {
         self.all_alerts = history;
         self.log_end_offset = end_off;
         self.quarantine_files = list_quarantined(&self.paths);
+        self.hash_sig_count = load_hash_db(&self.paths).len();
 
         self.yara_sources_buf = fs::read_to_string(&self.paths.sources_file).unwrap_or_else(|_| format!("{DEFAULT_YARA_FEED}\n"));
         self.local_yar_buf = fs::read_to_string(&self.paths.local_yar).unwrap_or_default();
@@ -299,6 +310,125 @@ impl SecCenterApp {
                 });
             }
         });
+    }
+
+    fn render_scanner(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("MULTI-ENGINE ON-DEMAND SCANNER (YARA-X + MALWAREBAZAAR SHA-256)").size(12.0).strong().color(ACCENT_CYAN));
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!(
+                "Active Signatures: YARA-X ruleset + {} MalwareBazaar SHA-256 threat hashes",
+                self.hash_sig_count
+            ))
+            .size(12.0)
+            .color(TEXT_MUTED),
+        );
+        ui.add_space(8.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Quick Targets:").size(12.0).color(TEXT_MUTED));
+            if ui.small_button("~/Downloads").clicked() {
+                self.scan_path_input = self.paths.downloads.to_string_lossy().to_string();
+            }
+            if ui.small_button("~/Desktop").clicked() {
+                self.scan_path_input = self.paths.home.join("Desktop").to_string_lossy().to_string();
+            }
+            if ui.small_button("/tmp").clicked() {
+                self.scan_path_input = "/tmp".to_string();
+            }
+            if ui.small_button("/media").clicked() {
+                self.scan_path_input = "/media".to_string();
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.scan_path_input)
+                    .hint_text("Enter file or directory path to scan...")
+                    .desired_width(440.0),
+            );
+            if ui.button("Browse...").clicked() {
+                if let Ok(out) = Command::new("zenity").args(["--file-selection", "--directory", "--title=Select Folder to Scan"]).output() {
+                    let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !chosen.is_empty() { self.scan_path_input = chosen; }
+                } else if let Ok(out) = Command::new("kdialog").args(["--getexistingdirectory", &self.paths.home.to_string_lossy()]).output() {
+                    let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !chosen.is_empty() { self.scan_path_input = chosen; }
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.scan_auto_quarantine, "Automatically quarantine detections (chmod 000)");
+            ui.add_space(12.0);
+            if ui.add_enabled(!self.busy, egui::Button::new("> Start Scan")).clicked() {
+                let raw_target = self.scan_path_input.trim().to_string();
+                let expanded = if let Some(rest) = raw_target.strip_prefix("~/") {
+                    self.paths.home.join(rest)
+                } else {
+                    std::path::PathBuf::from(raw_target)
+                };
+                let auto_q = self.scan_auto_quarantine;
+                self.spawn_task(&format!("Scanning {}...", expanded.display()), move |p, tx| {
+                    let res = scan_target(&p, &expanded, auto_q).map_err(|e| e.to_string());
+                    let msg = match &res {
+                        Ok(r) => format!("Scan complete: {} file(s) scanned, {} threat(s) found.", r.files_scanned, r.hits.len()),
+                        Err(e) => format!("Scan error: {e}"),
+                    };
+                    let _ = tx.send(BgMsg::ScanDone(res));
+                    let _ = tx.send(BgMsg::Status(msg));
+                    let _ = tx.send(BgMsg::RefreshAll);
+                });
+            }
+        });
+
+        ui.add_space(12.0);
+        if let Some(ref report) = self.scan_report.clone() {
+            let clean = report.hits.is_empty();
+            let border = if clean { ACCENT_EMERALD } else { ACCENT_CRIMSON };
+            egui::Frame::new()
+                .fill(BG_CARD)
+                .stroke(Stroke::new(1.2, border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(if clean { "CLEAN SCAN" } else { "THREATS DETECTED" }).strong().color(border));
+                        ui.label(RichText::new(format!("• Scanned {} file(s) • {} detection(s)", report.files_scanned, report.hits.len())).color(TEXT_PRIMARY));
+                    });
+                });
+
+            ui.add_space(8.0);
+            for (idx, hit) in report.hits.iter().enumerate() {
+                egui::Frame::new()
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(1.0, ACCENT_CRIMSON))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(hit.path.display().to_string()).strong().color(TEXT_PRIMARY));
+                                ui.label(RichText::new(format!("Match: {}", hit.reasons.join(", "))).size(12.0).color(ACCENT_AMBER));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if hit.quarantined {
+                                    ui.label(RichText::new("QUARANTINED").strong().color(ACCENT_EMERALD));
+                                } else if ui.button("Quarantine").clicked() {
+                                    if quarantine_path(&self.paths, &hit.path).is_ok() {
+                                        if let Some(ref mut rep) = self.scan_report { rep.hits[idx].quarantined = true; }
+                                        self.refresh_all();
+                                        self.status_msg = format!("Quarantined {}", hit.path.display());
+                                    }
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+        }
     }
 
     fn render_alerts(&mut self, ui: &mut egui::Ui) {
@@ -735,6 +865,10 @@ impl eframe::App for SecCenterApp {
                 BgMsg::UfwRules(rules) => {
                     self.ufw_output = rules;
                 }
+                BgMsg::ScanDone(Ok(rep)) => {
+                    self.scan_report = Some(rep);
+                }
+                BgMsg::ScanDone(Err(_)) => {}
                 BgMsg::RefreshAll => {
                     self.refresh_all();
                 }
@@ -764,7 +898,8 @@ impl eframe::App for SecCenterApp {
                 };
 
                 let nav_items = [
-                    (NavTab::Overview, "> Overview & Scans".to_string()),
+                    (NavTab::Overview, "> Overview & Status".to_string()),
+                    (NavTab::Scanner, "> File & Folder Scan".to_string()),
                     (NavTab::Alerts, alert_label),
                     (NavTab::Firewall, "> Firewall (UFW)".to_string()),
                     (NavTab::Yara, "> YARA Threat Intel".to_string()),
@@ -807,6 +942,7 @@ impl eframe::App for SecCenterApp {
                 ui.add_space(6.0);
                 match self.tab {
                     NavTab::Overview => self.render_overview(ui),
+                    NavTab::Scanner => self.render_scanner(ui),
                     NavTab::Alerts => self.render_alerts(ui),
                     NavTab::Firewall => self.render_firewall(ui),
                     NavTab::Yara => self.render_yara(ui),
