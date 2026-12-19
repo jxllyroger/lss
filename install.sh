@@ -17,8 +17,8 @@ SUITE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 echo "[1/6] Installing core security & GTK3 dependencies..."
 if command -v apt-get >/dev/null 2>&1; then
     apt-get update -qq
-    apt-get install -y --no-install-recommends \
-        ufw yara rkhunter python3-gi gir1.2-gtk-3.0 python3-cairo \
+    apt-get install -y --no-upgrade --no-install-recommends \
+        ufw yara rkhunter python3-gi gir1.2-gtk-3.0 \
         libnotify-bin debsecan git curl unzip p7zip-full file pkexec
 elif command -v dnf >/dev/null 2>&1; then
     dnf install -y \
