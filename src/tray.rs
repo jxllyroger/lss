@@ -144,14 +144,25 @@ pub fn run_tray(paths: Paths) -> Result<()> {
         if new_count != prev_count {
             if let Some(ref h) = handle {
                 h.update(|_| {});
-            } else if new_count > prev_count && !top_msg.is_empty() {
-                let already_notified = items.first().is_some_and(|i| {
-                    matches!(i.category.as_str(), "YARA-SWEEP" | "CVE" | "EXEC")
-                        || i.level == "QUARANTINED"
-                });
-                if !already_notified {
-                    send_notification(&format!("Security Alert ({new_count} unread)"), &top_msg, true);
-                }
+            }
+            if new_count > prev_count && !top_msg.is_empty() {
+                let stacked_body = if new_count > 1 {
+                    let older: Vec<String> = items
+                        .iter()
+                        .skip(1)
+                        .take(3)
+                        .map(|i| format!("• [{}] {}", i.category, i.detail))
+                        .collect();
+                    format!("{top_msg}\n{}", older.join("\n"))
+                } else {
+                    top_msg.clone()
+                };
+                let title = if new_count > 1 {
+                    format!("Security Alerts ({new_count} unread)")
+                } else {
+                    "Security Alert".to_string()
+                };
+                send_notification(&title, &stacked_body, true);
             }
         }
         thread::sleep(Duration::from_secs(2));

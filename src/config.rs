@@ -97,16 +97,20 @@ pub fn append_log(log_path: &Path, level: &str, category: &str, message: &str) -
 }
 
 pub fn send_notification(summary: &str, body: &str, critical: bool) {
-    let Ok(conn) = zbus::blocking::Connection::session() else { return; };
-    let mut hints: std::collections::HashMap<&str, zbus::zvariant::Value> = std::collections::HashMap::new();
-    hints.insert("urgency", zbus::zvariant::Value::U8(if critical { 2 } else { 1 }));
-    let icon = if critical { "dialog-warning" } else { "security-high" };
-    let actions: Vec<&str> = Vec::new();
-    let _ = conn.call_method(
-        Some("org.freedesktop.Notifications"),
-        "/org/freedesktop/Notifications",
-        Some("org.freedesktop.Notifications"),
-        "Notify",
-        &("Linux Security Suite", 0u32, icon, summary, body, actions, hints, -1i32),
-    );
+    let mut cmd = std::process::Command::new("notify-send");
+    cmd.args([
+        "-i",
+        "linux-sec-suite",
+        "-a",
+        "Linux Security Suite",
+        "-h",
+        "string:x-dunst-stack-tag:linux-sec-suite",
+        "-h",
+        "string:synchronous:linux-sec-suite",
+    ]);
+    if critical {
+        cmd.args(["-u", "critical"]);
+    }
+    cmd.args([summary, body]);
+    let _ = cmd.status();
 }
