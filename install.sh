@@ -103,7 +103,14 @@ done
 
 udevadm control --reload-rules
 systemctl daemon-reload
-systemctl enable --now apt-tray-check.timer rkhunter-alert.timer sec-log-watch.timer
+[[ -f /etc/linux-sec-suite/integrity-paths.conf ]] || install -m 644 "$SUITE_DIR/integrity-paths.conf" /etc/linux-sec-suite/integrity-paths.conf
+# A reinstall must not silently trust files that changed; only our own binary is expected to.
+if [[ -f /var/lib/linux-sec-suite/integrity.db ]]; then
+    /usr/local/bin/lss integrity-accept /usr/local/bin/lss
+else
+    /usr/local/bin/lss integrity-accept
+fi
+systemctl enable --now apt-tray-check.timer rkhunter-alert.timer sec-log-watch.timer integrity-check.timer ban-prune.timer
 
 echo "[6/6] Initializing rkhunter baseline, YARA-X rules & user systemd units..."
 [[ -f /etc/default/rkhunter ]] && sed -i 's/^#*APT_AUTOGEN=.*/APT_AUTOGEN="true"/' /etc/default/rkhunter || true

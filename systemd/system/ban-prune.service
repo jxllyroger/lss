@@ -1,0 +1,6 @@
+[Unit]
+Description=Remove expired IP bans
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lss ban-prune

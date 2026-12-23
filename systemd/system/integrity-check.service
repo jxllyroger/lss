@@ -1,0 +1,6 @@
+[Unit]
+Description=Check watched system files for changes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lss integrity-check --all-users

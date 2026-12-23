@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use crate::yara_engine::{compile_all_rules, load_hash_db, update_feeds_and_compile, validate_yar_source};
+use crate::hostguard::{parse_ip, watched_paths, INTEGRITY_LIST};
 use anyhow::Result;
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use std::fs;
@@ -15,17 +16,32 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-const BG_CANVAS: Color32 = Color32::from_rgb(11, 17, 32);
-const BG_SIDEBAR: Color32 = Color32::from_rgb(15, 23, 42);
-const BG_CARD: Color32 = Color32::from_rgb(22, 33, 56);
-const BG_CARD_ALT: Color32 = Color32::from_rgb(30, 41, 59);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(51, 65, 85);
-const ACCENT_EMERALD: Color32 = Color32::from_rgb(16, 185, 129);
-const ACCENT_CYAN: Color32 = Color32::from_rgb(56, 189, 248);
-const ACCENT_AMBER: Color32 = Color32::from_rgb(245, 158, 11);
-const ACCENT_CRIMSON: Color32 = Color32::from_rgb(239, 68, 68);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(241, 245, 249);
-const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
+// Same palette as the immota dashboard.
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+fn pick(light: (u8, u8, u8), dark: (u8, u8, u8)) -> Color32 {
+    let (r, g, b) = if LIGHT.load(Ordering::Relaxed) { light } else { dark };
+    Color32::from_rgb(r, g, b)
+}
+
+fn bg_canvas() -> Color32 { pick((244, 246, 248), (11, 15, 20)) }
+fn bg_sidebar() -> Color32 { pick((255, 255, 255), (18, 24, 32)) }
+fn bg_card() -> Color32 { pick((255, 255, 255), (18, 24, 32)) }
+fn bg_card_alt() -> Color32 { pick((236, 240, 244), (28, 36, 48)) }
+fn border_subtle() -> Color32 { pick((227, 232, 238), (34, 44, 56)) }
+fn accent_emerald() -> Color32 { pick((13, 148, 136), (45, 212, 191)) }
+fn accent_cyan() -> Color32 { pick((13, 148, 136), (45, 212, 191)) }
+fn accent_amber() -> Color32 { pick((180, 83, 9), (251, 191, 36)) }
+fn accent_crimson() -> Color32 { pick((220, 38, 38), (248, 113, 113)) }
+fn text_primary() -> Color32 { pick((16, 24, 32), (232, 237, 243)) }
+fn text_muted() -> Color32 { pick((100, 116, 139), (139, 155, 176)) }
+
+fn draw_shield(ui: &mut egui::Ui, size: f32, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let p = |x: f32, y: f32| egui::pos2(r.left() + x * size, r.top() + y * size);
+    let outline = vec![p(0.5, 0.03), p(0.9, 0.17), p(0.9, 0.52), p(0.75, 0.79), p(0.5, 0.97), p(0.25, 0.79), p(0.1, 0.52), p(0.1, 0.17)];
+    ui.painter().add(egui::Shape::convex_polygon(outline, color, Stroke::NONE));
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
@@ -35,6 +51,7 @@ pub enum NavTab {
     Firewall,
     Yara,
     Schedules,
+    Integrity,
 }
 
 enum BgMsg {
@@ -83,12 +100,16 @@ pub struct SecCenterApp {
     local_yar_buf: String,
     yara_lint_msg: Option<Result<(), String>>,
     sweep_sched_idx: usize,
+    ban_ip_input: String,
+    ban_ttl_idx: usize,
     watched_paths_buf: String,
 }
 
 impl SecCenterApp {
     pub fn new(paths: Paths, initial_tab: NavTab, initial_scan: Option<std::path::PathBuf>) -> Self {
         let (tx, rx) = mpsc::channel();
+        let light = fs::read_to_string(paths.config_dir.join("theme")).is_ok_and(|t| t.trim() == "light");
+        LIGHT.store(light, Ordering::Relaxed);
         let mut app = Self {
             paths: paths.clone(),
             tab: initial_tab,
@@ -118,6 +139,8 @@ impl SecCenterApp {
             local_yar_buf: String::new(),
             yara_lint_msg: None,
             sweep_sched_idx: 1,
+            ban_ip_input: String::new(),
+            ban_ttl_idx: 0,
             watched_paths_buf: String::new(),
         };
         app.refresh_all();
@@ -167,6 +190,8 @@ impl SecCenterApp {
             ("Rootkit Hunter", "Weekly rkhunter integrity verification", false, "rkhunter-alert.timer"),
             ("CVE & Package Audit", "Daily security patch & CVE scanner", false, "apt-tray-check.timer"),
             ("Auth & Port-Scan Guard", "Detects sudo/SSH brute-force & UFW bursts", false, "sec-log-watch.timer"),
+            ("File Integrity", "Hourly hash check of system files", false, "integrity-check.timer"),
+            ("Ban Expiry", "Lifts temporary IP bans on time", false, "ban-prune.timer"),
         ];
         self.services = checks
             .into_iter()
@@ -216,19 +241,22 @@ impl SecCenterApp {
     }
 
     fn apply_theme(&self, ctx: &egui::Context) {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = BG_CANVAS;
-        visuals.window_fill = BG_SIDEBAR;
-        visuals.extreme_bg_color = Color32::from_rgb(8, 12, 24);
-        visuals.widgets.noninteractive.bg_fill = BG_CARD;
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
-        visuals.widgets.inactive.bg_fill = BG_CARD_ALT;
-        visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(41, 56, 82);
-        visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
-        visuals.widgets.active.bg_fill = ACCENT_EMERALD;
-        visuals.selection.bg_fill = Color32::from_rgb(14, 116, 144);
+        let mut visuals = if LIGHT.load(Ordering::Relaxed) { egui::Visuals::light() } else { egui::Visuals::dark() };
+        visuals.panel_fill = bg_canvas();
+        visuals.window_fill = bg_sidebar();
+        visuals.extreme_bg_color = bg_canvas();
+        visuals.widgets.noninteractive.bg_fill = bg_card();
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border_subtle());
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, text_primary());
+        visuals.widgets.inactive.bg_fill = bg_card_alt();
+        visuals.widgets.inactive.weak_bg_fill = bg_card_alt();
+        visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+        visuals.widgets.hovered.bg_fill = border_subtle();
+        visuals.widgets.hovered.weak_bg_fill = border_subtle();
+        visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+        visuals.widgets.active.bg_fill = accent_emerald();
+        visuals.selection.bg_fill = pick((204, 238, 235), (16, 48, 46));
+        visuals.selection.stroke = Stroke::new(1.0, accent_emerald());
         ctx.set_visuals(visuals);
     }
 
@@ -239,45 +267,45 @@ impl SecCenterApp {
 
         let (banner_border, badge_color, headline, subline) = if !self.unread_alerts.is_empty() {
             (
-                ACCENT_AMBER,
-                ACCENT_AMBER,
+                accent_amber(),
+                accent_amber(),
                 format!("ATTENTION REQUIRED — {} UNREAD ALERT(S)", self.unread_alerts.len()),
                 "Review flagged security events or quarantined files in Alerts & Quarantine.".to_string(),
             )
         } else if all_good {
             (
-                ACCENT_EMERALD,
-                ACCENT_EMERALD,
+                accent_emerald(),
+                accent_emerald(),
                 "SYSTEM PROTECTED — ALL SHIELDS ACTIVE".to_string(),
                 format!("{active_count}/{total} real-time watchers and scheduled scanners are online."),
             )
         } else {
             (
-                ACCENT_AMBER,
-                ACCENT_AMBER,
+                accent_amber(),
+                accent_amber(),
                 format!("PARTIAL COVERAGE — {active_count}/{total} SHIELDS ACTIVE"),
                 "One or more systemd watchers or timers are currently inactive.".to_string(),
             )
         };
 
         egui::Frame::new()
-            .fill(BG_CARD)
+            .fill(bg_card())
             .stroke(Stroke::new(1.5, banner_border))
-            .corner_radius(CornerRadius::same(10))
+            .corner_radius(CornerRadius::same(14))
             .inner_margin(Margin::same(16))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("[OK]").size(22.0).strong().color(badge_color));
+                    draw_shield(ui, 36.0, badge_color);
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(headline).size(17.0).strong().color(TEXT_PRIMARY));
-                        ui.label(RichText::new(subline).size(13.0).color(TEXT_MUTED));
+                        ui.label(RichText::new(headline).size(17.0).strong().color(text_primary()));
+                        ui.label(RichText::new(subline).size(13.0).color(text_muted()));
                     });
                 });
             });
 
         ui.add_space(12.0);
-        ui.label(RichText::new("ACTIVE PROTECTION LAYERS").size(12.0).strong().color(ACCENT_CYAN));
+        ui.label(RichText::new("ACTIVE PROTECTION LAYERS").size(12.0).strong().color(accent_cyan()));
         ui.add_space(6.0);
 
         egui::Grid::new("shields_grid")
@@ -286,16 +314,16 @@ impl SecCenterApp {
             .show(ui, |ui| {
                 for (idx, svc) in self.services.clone().into_iter().enumerate() {
                     egui::Frame::new()
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                        .corner_radius(CornerRadius::same(8))
+                        .fill(bg_card())
+                        .stroke(Stroke::new(1.0, border_subtle()))
+                        .corner_radius(CornerRadius::same(12))
                         .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
                             ui.set_min_width(335.0); ui.set_max_width(335.0);
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
-                                    ui.label(RichText::new(svc.name).strong().size(14.0).color(TEXT_PRIMARY));
-                                    ui.add(egui::Label::new(RichText::new(svc.subtitle).size(11.5).color(TEXT_MUTED)).wrap());
+                                    ui.label(RichText::new(svc.name).strong().size(14.0).color(text_primary()));
+                                    ui.add(egui::Label::new(RichText::new(svc.subtitle).size(11.5).color(text_muted())).wrap());
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if ui.small_button("Restart").clicked() {
@@ -311,7 +339,7 @@ impl SecCenterApp {
                                             let _ = tx.send(BgMsg::RefreshAll);
                                         });
                                     }
-                                    let (txt, col) = if svc.active { ("ACTIVE", ACCENT_EMERALD) } else { ("INACTIVE", ACCENT_CRIMSON) };
+                                    let (txt, col) = if svc.active { ("ACTIVE", accent_emerald()) } else { ("INACTIVE", accent_crimson()) };
                                     ui.label(RichText::new(txt).strong().size(11.5).color(col));
                                 });
                             });
@@ -323,39 +351,39 @@ impl SecCenterApp {
             });
 
         ui.add_space(14.0);
-        ui.label(RichText::new("QUICK ACTIONS & ON-DEMAND SCANS").size(12.0).strong().color(ACCENT_CYAN));
+        ui.label(RichText::new("QUICK ACTIONS & ON-DEMAND SCANS").size(12.0).strong().color(accent_cyan()));
         ui.add_space(6.0);
 
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!self.busy, egui::Button::new("> Run YARA Sweep")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Run YARA Sweep")).clicked() {
                 self.spawn_task("Running 7-day incremental YARA sweep...", |p, tx| {
                     let msg = run_sweep(&p).map(|h| format!("Sweep complete: {h} hit(s).")).unwrap_or_else(|e| format!("Error: {e}"));
                     let _ = tx.send(BgMsg::Status(msg));
                     let _ = tx.send(BgMsg::RefreshAll);
                 });
             }
-            if ui.add_enabled(!self.busy, egui::Button::new("> Update YARA Signatures")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Update YARA Signatures")).clicked() {
                 self.spawn_task("Pulling & compiling YARA-Forge signatures...", |p, tx| {
                     let msg = update_feeds_and_compile(&p).unwrap_or_else(|e| format!("Error: {e}"));
                     let _ = tx.send(BgMsg::Status(msg));
                     let _ = tx.send(BgMsg::RefreshAll);
                 });
             }
-            if ui.add_enabled(!self.busy, egui::Button::new("> Run CVE Audit")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Run CVE Audit")).clicked() {
                 self.spawn_task("Checking installed packages against CVE advisories...", |p, tx| {
                     let msg = run_cve_check(&p, true).unwrap_or_else(|e| format!("Error: {e}"));
                     let _ = tx.send(BgMsg::Status(msg));
                     let _ = tx.send(BgMsg::RefreshAll);
                 });
             }
-            if ui.add_enabled(!self.busy, egui::Button::new("> Run rkhunter Check")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Run rkhunter Check")).clicked() {
                 self.spawn_task("Launching rkhunter check in terminal...", |_, tx| {
                     let _ = Command::new("x-terminal-emulator").args(["-e", "sudo", "systemctl", "start", "rkhunter-alert.service"]).status();
                     let _ = tx.send(BgMsg::Status("rkhunter check completed.".into()));
                     let _ = tx.send(BgMsg::RefreshAll);
                 });
             }
-            if ui.add_enabled(!self.busy, egui::Button::new("> Check Suite Updates")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Check Suite Updates")).clicked() {
                 self.spawn_task("Checking GitHub for Linux Security Suite updates...", |p, tx| {
                     let msg = run_self_update(&p, false).unwrap_or_else(|e| format!("Error: {e}"));
                     let _ = tx.send(BgMsg::Status(msg));
@@ -365,7 +393,7 @@ impl SecCenterApp {
     }
 
     fn render_scanner(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("MULTI-ENGINE ON-DEMAND SCANNER (YARA-X + MALWAREBAZAAR SHA-256)").size(12.0).strong().color(ACCENT_CYAN));
+        ui.label(RichText::new("MULTI-ENGINE ON-DEMAND SCANNER (YARA-X + MALWAREBAZAAR SHA-256)").size(12.0).strong().color(accent_cyan()));
         ui.add_space(4.0);
         ui.label(
             RichText::new(format!(
@@ -373,12 +401,12 @@ impl SecCenterApp {
                 self.hash_sig_count
             ))
             .size(12.0)
-            .color(TEXT_MUTED),
+            .color(text_muted()),
         );
         ui.add_space(8.0);
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Quick Targets:").size(12.0).color(TEXT_MUTED));
+            ui.label(RichText::new("Quick Targets:").size(12.0).color(text_muted()));
             if ui.small_button("~/Downloads").clicked() {
                 self.scan_path_input = self.paths.downloads.to_string_lossy().to_string();
             }
@@ -428,8 +456,8 @@ impl SecCenterApp {
                     self.scan_cancel.store(true, Ordering::Relaxed);
                 }
                 let checked = self.scan_progress.load(Ordering::Relaxed);
-                ui.label(RichText::new(format!("{checked} file(s) checked...")).color(ACCENT_CYAN));
-            } else if ui.add_enabled(!self.busy, egui::Button::new("> Start Scan")).clicked() {
+                ui.label(RichText::new(format!("{checked} file(s) checked...")).color(accent_cyan()));
+            } else if ui.add_enabled(!self.busy, egui::Button::new("Start Scan")).clicked() {
                 let raw_target = self.scan_path_input.trim().to_string();
                 let expanded = if let Some(rest) = raw_target.strip_prefix("~/") {
                     self.paths.home.join(rest)
@@ -443,35 +471,35 @@ impl SecCenterApp {
         ui.add_space(12.0);
         if let Some(ref report) = self.scan_report.clone() {
             let clean = report.hits.is_empty();
-            let border = if clean { ACCENT_EMERALD } else { ACCENT_CRIMSON };
+            let border = if clean { accent_emerald() } else { accent_crimson() };
             egui::Frame::new()
-                .fill(BG_CARD)
+                .fill(bg_card())
                 .stroke(Stroke::new(1.2, border))
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(if clean { "CLEAN SCAN" } else { "THREATS DETECTED" }).strong().color(border));
-                        ui.label(RichText::new(format!("• Scanned {} file(s) • {} detection(s)", report.files_scanned, report.hits.len())).color(TEXT_PRIMARY));
+                        ui.label(RichText::new(format!("• Scanned {} file(s) • {} detection(s)", report.files_scanned, report.hits.len())).color(text_primary()));
                     });
                 });
 
             ui.add_space(8.0);
             for (idx, hit) in report.hits.iter().enumerate() {
                 egui::Frame::new()
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0, ACCENT_CRIMSON))
-                    .corner_radius(CornerRadius::same(8))
+                    .fill(bg_card())
+                    .stroke(Stroke::new(1.0, accent_crimson()))
+                    .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.label(RichText::new(hit.path.display().to_string()).strong().color(TEXT_PRIMARY));
-                                ui.label(RichText::new(format!("Match: {}", hit.reasons.join(", "))).size(12.0).color(ACCENT_AMBER));
+                                ui.label(RichText::new(hit.path.display().to_string()).strong().color(text_primary()));
+                                ui.label(RichText::new(format!("Match: {}", hit.reasons.join(", "))).size(12.0).color(accent_amber()));
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if hit.quarantined {
-                                    ui.label(RichText::new("QUARANTINED").strong().color(ACCENT_EMERALD));
+                                    ui.label(RichText::new("QUARANTINED").strong().color(accent_emerald()));
                                 } else if ui.button("Quarantine").clicked() {
                                     if quarantine_path(&self.paths, &hit.path).is_ok() {
                                         if let Some(ref mut rep) = self.scan_report { rep.hits[idx].quarantined = true; }
@@ -490,13 +518,13 @@ impl SecCenterApp {
     fn render_alerts(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let title = if self.show_all_alerts { "ALL SECURITY EVENT HISTORY" } else { "UNREAD SECURITY ALERTS" };
-            ui.label(RichText::new(title).size(12.0).strong().color(ACCENT_CYAN));
+            ui.label(RichText::new(title).size(12.0).strong().color(accent_cyan()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let toggle_lbl = if self.show_all_alerts { "Show Unread Only" } else { "Show Full History" };
                 if ui.button(toggle_lbl).clicked() {
                     self.show_all_alerts = !self.show_all_alerts;
                 }
-                if ui.add_enabled(!self.unread_alerts.is_empty(), egui::Button::new("> Mark All Read")).clicked() {
+                if ui.add_enabled(!self.unread_alerts.is_empty(), egui::Button::new("Mark All Read")).clicked() {
                     write_ack_offset(&self.paths, self.log_end_offset);
                     self.unread_alerts.clear();
                     self.status_msg = "All alerts marked read.".into();
@@ -508,30 +536,30 @@ impl SecCenterApp {
         let active_list = if self.show_all_alerts { &self.all_alerts } else { &self.unread_alerts };
         if active_list.is_empty() {
             egui::Frame::new()
-                .fill(BG_CARD)
-                .corner_radius(CornerRadius::same(8))
+                .fill(bg_card())
+                .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(14))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("No unread security alerts. Your system event queue is clear.").color(TEXT_MUTED));
+                    ui.label(RichText::new("No unread security alerts. Your system event queue is clear.").color(text_muted()));
                 });
         } else {
             let alerts_clone = active_list.clone();
             for item in alerts_clone {
-                let accent = if item.level == "QUARANTINED" || item.level == "ALERT" { ACCENT_CRIMSON } else { ACCENT_AMBER };
+                let accent = if item.level == "QUARANTINED" || item.level == "ALERT" { accent_crimson() } else { accent_amber() };
                 egui::Frame::new()
-                    .fill(BG_CARD)
+                    .fill(bg_card())
                     .stroke(Stroke::new(1.0, accent))
-                    .corner_radius(CornerRadius::same(8))
+                    .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(&item.level).strong().color(accent));
-                                    ui.label(RichText::new(format!("• {}", item.category)).strong().color(TEXT_PRIMARY));
-                                    ui.label(RichText::new(&item.timestamp).size(11.0).color(TEXT_MUTED));
+                                    ui.label(RichText::new(format!("• {}", item.category)).strong().color(text_primary()));
+                                    ui.label(RichText::new(&item.timestamp).size(11.0).color(text_muted()));
                                 });
-                                ui.label(RichText::new(&item.detail).color(TEXT_PRIMARY));
+                                ui.label(RichText::new(&item.detail).color(text_primary()));
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 match &item.action {
@@ -565,7 +593,7 @@ impl SecCenterApp {
         }
 
         ui.add_space(14.0);
-        ui.label(RichText::new("TRUSTED USB WHITELIST (/etc/linux-sec-suite/usb-whitelist.conf)").size(12.0).strong().color(ACCENT_CYAN));
+        ui.label(RichText::new("TRUSTED USB WHITELIST (/etc/linux-sec-suite/usb-whitelist.conf)").size(12.0).strong().color(accent_cyan()));
         ui.add_space(6.0);
         let wl_entries: Vec<String> = fs::read_to_string("/etc/linux-sec-suite/usb-whitelist.conf")
             .unwrap_or_default()
@@ -575,23 +603,23 @@ impl SecCenterApp {
             .collect();
         if wl_entries.is_empty() {
             egui::Frame::new()
-                .fill(BG_CARD)
-                .corner_radius(CornerRadius::same(8))
+                .fill(bg_card())
+                .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("No trusted USB devices configured.").color(TEXT_MUTED));
+                    ui.label(RichText::new("No trusted USB devices configured.").color(text_muted()));
                 });
         } else {
             for entry in wl_entries {
                 let vid_pid = entry.split_whitespace().next().unwrap_or("").to_string();
                 egui::Frame::new()
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(8))
+                    .fill(bg_card())
+                    .stroke(Stroke::new(1.0, border_subtle()))
+                    .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&entry).monospace().color(TEXT_PRIMARY));
+                            ui.label(RichText::new(&entry).monospace().color(text_primary()));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("Revoke").clicked() && vid_pid.chars().all(|c| c.is_ascii_hexdigit() || c == ':') {
                                     let cmd = format!("sudo sed -i '/^{vid_pid}/d' /etc/linux-sec-suite/usb-whitelist.conf");
@@ -607,7 +635,7 @@ impl SecCenterApp {
 
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("QUARANTINED FILES (CHMOD 000 ISOLATION)").size(12.0).strong().color(ACCENT_CYAN));
+            ui.label(RichText::new("QUARANTINED FILES (CHMOD 000 ISOLATION)").size(12.0).strong().color(accent_cyan()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Open Folder").clicked() {
                     let _ = Command::new("xdg-open").arg(&self.paths.quarantine_dir).spawn();
@@ -618,31 +646,31 @@ impl SecCenterApp {
 
         if self.quarantine_files.is_empty() {
             egui::Frame::new()
-                .fill(BG_CARD)
-                .corner_radius(CornerRadius::same(8))
+                .fill(bg_card())
+                .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(14))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Quarantine vault is empty.").color(TEXT_MUTED));
+                    ui.label(RichText::new("Quarantine vault is empty.").color(text_muted()));
                 });
         } else {
             let q_clone = self.quarantine_files.clone();
             for qf in q_clone {
                 egui::Frame::new()
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(8))
+                    .fill(bg_card())
+                    .stroke(Stroke::new(1.0, border_subtle()))
+                    .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&qf.name).strong().color(TEXT_PRIMARY));
-                            ui.label(RichText::new(format!("({} bytes)", qf.size_bytes)).size(11.5).color(TEXT_MUTED));
+                            ui.label(RichText::new(&qf.name).strong().color(text_primary()));
+                            ui.label(RichText::new(format!("({} bytes)", qf.size_bytes)).size(11.5).color(text_muted()));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("> Delete").clicked() {
+                                if ui.button("Delete").clicked() {
                                     let _ = delete_quarantined(&qf);
                                     self.refresh_all();
                                     self.status_msg = format!("Deleted {}", qf.name);
                                 }
-                                if ui.button("> Restore").clicked() {
+                                if ui.button("Restore").clicked() {
                                     let _ = restore_quarantined(&self.paths, &qf);
                                     self.refresh_all();
                                     self.status_msg = format!("Restored {} to ~/Downloads", qf.name);
@@ -689,20 +717,20 @@ impl SecCenterApp {
     }
 
     fn render_firewall(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("FIREWALL POLICY & PRESETS (UFW)").size(12.0).strong().color(ACCENT_CYAN));
+        ui.label(RichText::new("FIREWALL POLICY & PRESETS (UFW)").size(12.0).strong().color(accent_cyan()));
         ui.add_space(6.0);
 
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!self.busy, egui::Button::new("> Refresh Rules")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Refresh Rules")).clicked() {
                 self.load_ufw();
             }
-            if ui.add_enabled(!self.busy, egui::Button::new("> Enable UFW")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Enable UFW")).clicked() {
                 self.run_ufw_cmd(vec!["ufw".into(), "--force".into(), "enable".into()], "UFW enabled.");
             }
-            if ui.add_enabled(!self.busy, egui::Button::new("> Disable UFW")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Disable UFW")).clicked() {
                 self.run_ufw_cmd(vec!["ufw".into(), "disable".into()], "UFW disabled.");
             }
-            if ui.add_enabled(!self.busy, egui::Button::new("> Strict Outbound")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Strict Outbound")).clicked() {
                 self.run_ufw_cmd(
                     vec![
                         "bash".into(),
@@ -712,7 +740,7 @@ impl SecCenterApp {
                     "Applied strict outbound policy.",
                 );
             }
-            if ui.add_enabled(!self.busy, egui::Button::new("> Standard Outbound")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Standard Outbound")).clicked() {
                 self.run_ufw_cmd(
                     vec!["ufw".into(), "default".into(), "allow".into(), "outgoing".into()],
                     "Allowed standard outbound traffic.",
@@ -759,10 +787,37 @@ impl SecCenterApp {
         });
 
         ui.add_space(10.0);
+        ui.label(RichText::new("BLOCK AN IP ADDRESS").size(12.0).strong().color(accent_cyan()));
+        ui.horizontal(|ui| {
+            let durations = [("1 hour", 3600u64), ("24 hours", 86400), ("Permanent", 0)];
+            ui.add(egui::TextEdit::singleline(&mut self.ban_ip_input).hint_text("192.168.1.99").desired_width(220.0));
+            egui::ComboBox::from_id_salt("ban_ttl")
+                .selected_text(durations[self.ban_ttl_idx].0)
+                .show_ui(ui, |ui| {
+                    for (i, (label, _)) in durations.iter().enumerate() {
+                        ui.selectable_value(&mut self.ban_ttl_idx, i, *label);
+                    }
+                });
+            if ui.add_enabled(!self.busy, egui::Button::new("Ban IP")).clicked() {
+                match parse_ip(&self.ban_ip_input) {
+                    Ok(ip) => {
+                        self.ban_ip_input.clear();
+                        let ttl = durations[self.ban_ttl_idx].1.to_string();
+                        self.run_ufw_cmd(
+                            vec!["/usr/local/bin/lss".into(), "ban".into(), ip.to_string(), "--ttl".into(), ttl],
+                            "IP banned. Use Delete on its rule to unban.",
+                        );
+                    }
+                    Err(e) => self.status_msg = e.to_string(),
+                }
+            }
+        });
+
+        ui.add_space(10.0);
         egui::Frame::new()
-            .fill(BG_CARD)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(8))
+            .fill(bg_card())
+            .stroke(Stroke::new(1.0, border_subtle()))
+            .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
                 for line in self.ufw_output.clone().lines() {
@@ -771,10 +826,10 @@ impl SecCenterApp {
                         if let Some((num_str, rule_txt)) = rest.split_once(']') {
                             let num = num_str.trim().to_string();
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("[{num}]")).monospace().color(ACCENT_CYAN));
-                                ui.label(RichText::new(rule_txt.trim()).monospace().color(TEXT_PRIMARY));
+                                ui.label(RichText::new(format!("[{num}]")).monospace().color(accent_cyan()));
+                                ui.label(RichText::new(rule_txt.trim()).monospace().color(text_primary()));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("> Delete").clicked() && num.chars().all(|c| c.is_ascii_digit()) {
+                                    if ui.small_button("Delete").clicked() && num.chars().all(|c| c.is_ascii_digit()) {
                                         self.run_ufw_cmd(
                                             vec!["ufw".into(), "--force".into(), "delete".into(), num],
                                             "Deleted UFW rule.",
@@ -785,13 +840,56 @@ impl SecCenterApp {
                             continue;
                         }
                     }
-                    ui.label(RichText::new(line).monospace().color(TEXT_MUTED));
+                    ui.label(RichText::new(line).monospace().color(text_muted()));
                 }
             });
     }
 
+    fn render_integrity(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("WATCHED SYSTEM FILES").size(12.0).strong().color(accent_cyan()));
+        ui.label(
+            RichText::new("Trusted hashes are stored as root, so programs running as you cannot rewrite them. Changes show up under Alerts.")
+                .size(12.0)
+                .color(text_muted()),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!self.busy, egui::Button::new("Check now")).clicked() {
+                self.run_root_terminal(&["systemctl", "start", "integrity-check.service"], "Integrity check finished.");
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("Accept current files")).clicked() {
+                self.run_root_terminal(&["/usr/local/bin/lss", "integrity-accept"], "Current files are now trusted.");
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("Edit list")).clicked() {
+                self.run_root_terminal(&["sensible-editor", INTEGRITY_LIST], "Watch list saved.");
+            }
+        });
+        ui.add_space(8.0);
+        for path in watched_paths(INTEGRITY_LIST.as_ref()) {
+            egui::Frame::new()
+                .fill(bg_card())
+                .stroke(Stroke::new(1.0, border_subtle()))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new(path).monospace().color(text_primary()));
+                });
+            ui.add_space(4.0);
+        }
+    }
+
+    fn run_root_terminal(&mut self, args: &[&str], done_msg: &'static str) {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        self.spawn_task("Waiting for the terminal...", move |_, tx| {
+            let _ = Command::new("x-terminal-emulator").args(["-e", "sudo"]).args(&args).status();
+            let _ = tx.send(BgMsg::Status(done_msg.into()));
+            let _ = tx.send(BgMsg::RefreshAll);
+        });
+    }
+
     fn render_yara(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("REMOTE YARA FEEDS (RAW .YAR OR GITHUB RELEASE API|REGEX)").size(12.0).strong().color(ACCENT_CYAN));
+        ui.label(RichText::new("REMOTE YARA FEEDS (RAW .YAR OR GITHUB RELEASE API|REGEX)").size(12.0).strong().color(accent_cyan()));
         ui.add_space(4.0);
         ui.add(
             egui::TextEdit::multiline(&mut self.yara_sources_buf)
@@ -802,13 +900,13 @@ impl SecCenterApp {
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("CUSTOM LOCAL RULES (local_guard.yar)").size(12.0).strong().color(ACCENT_CYAN));
+            ui.label(RichText::new("CUSTOM LOCAL RULES (local_guard.yar)").size(12.0).strong().color(accent_cyan()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match &self.yara_lint_msg {
                 Some(Ok(())) => {
-                    ui.label(RichText::new("> Syntax Valid").strong().color(ACCENT_EMERALD));
+                    ui.label(RichText::new("Syntax Valid").strong().color(accent_emerald()));
                 }
                 Some(Err(err)) => {
-                    ui.label(RichText::new(format!("⚠ {err}")).color(ACCENT_CRIMSON));
+                    ui.label(RichText::new(format!("⚠ {err}")).color(accent_crimson()));
                 }
                 None => {}
             });
@@ -827,7 +925,7 @@ impl SecCenterApp {
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.add_enabled(!self.busy, egui::Button::new("> Save & Recompile Rules")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Save & Recompile Rules")).clicked() {
                 let _ = fs::write(&self.paths.sources_file, format!("{}\n", self.yara_sources_buf.trim()));
                 let _ = fs::write(&self.paths.local_yar, &self.local_yar_buf);
                 self.spawn_task("Compiling YARA rules...", |p, tx| {
@@ -837,7 +935,7 @@ impl SecCenterApp {
                     let _ = tx.send(BgMsg::Status(msg));
                 });
             }
-            if ui.add_enabled(!self.busy, egui::Button::new("> Pull Remote Feeds Now")).clicked() {
+            if ui.add_enabled(!self.busy, egui::Button::new("Pull Remote Feeds Now")).clicked() {
                 let _ = fs::write(&self.paths.sources_file, format!("{}\n", self.yara_sources_buf.trim()));
                 let _ = fs::write(&self.paths.local_yar, &self.local_yar_buf);
                 self.spawn_task("Fetching remote YARA feeds...", |p, tx| {
@@ -849,7 +947,7 @@ impl SecCenterApp {
     }
 
     fn render_schedules(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("INCREMENTAL YARA SWEEP SCHEDULE").size(12.0).strong().color(ACCENT_CYAN));
+        ui.label(RichText::new("INCREMENTAL YARA SWEEP SCHEDULE").size(12.0).strong().color(accent_cyan()));
         ui.add_space(6.0);
 
         let schedules = [
@@ -878,9 +976,9 @@ impl SecCenterApp {
         });
 
         ui.add_space(14.0);
-        ui.label(RichText::new("MONITORED PERSISTENCE PATHS (persistence-guard.path)").size(12.0).strong().color(ACCENT_CYAN));
+        ui.label(RichText::new("MONITORED PERSISTENCE PATHS (persistence-guard.path)").size(12.0).strong().color(accent_cyan()));
         ui.add_space(4.0);
-        ui.label(RichText::new("One path per line (%h expands to your home directory):").size(12.0).color(TEXT_MUTED));
+        ui.label(RichText::new("One path per line (%h expands to your home directory):").size(12.0).color(text_muted()));
         ui.add_space(4.0);
 
         ui.add(
@@ -891,7 +989,7 @@ impl SecCenterApp {
         );
 
         ui.add_space(8.0);
-        if ui.button("> Save Watched Paths & Reload Daemon").clicked() {
+        if ui.button("Save Watched Paths & Reload Daemon").clicked() {
             let entries: Vec<String> = self
                 .watched_paths_buf
                 .lines()
@@ -942,10 +1040,10 @@ impl eframe::App for SecCenterApp {
             .show(ui, |ui| {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("[*]").size(16.0).strong().color(ACCENT_EMERALD));
+                    draw_shield(ui, 26.0, accent_emerald());
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Linux Security").strong().size(15.0).color(TEXT_PRIMARY));
-                        ui.label(RichText::new(format!("Suite v{APP_VERSION}")).size(11.0).color(ACCENT_CYAN));
+                        ui.label(RichText::new("Linux Security").strong().size(15.0).color(text_primary()));
+                        ui.label(RichText::new(format!("Suite v{APP_VERSION}")).size(11.0).color(accent_cyan()));
                     });
                 });
                 ui.add_space(16.0);
@@ -953,26 +1051,27 @@ impl eframe::App for SecCenterApp {
                 ui.add_space(8.0);
 
                 let alert_label = if self.unread_alerts.is_empty() {
-                    "> Alerts & Quarantine".to_string()
+                    "Alerts & Quarantine".to_string()
                 } else {
-                    format!("> Alerts ({})", self.unread_alerts.len())
+                    format!("Alerts ({})", self.unread_alerts.len())
                 };
 
                 let nav_items = [
-                    (NavTab::Overview, "> Overview & Status".to_string()),
-                    (NavTab::Scanner, "> File & Folder Scan".to_string()),
+                    (NavTab::Overview, "Overview & Status".to_string()),
+                    (NavTab::Scanner, "File & Folder Scan".to_string()),
                     (NavTab::Alerts, alert_label),
-                    (NavTab::Firewall, "> Firewall (UFW)".to_string()),
-                    (NavTab::Yara, "> YARA Threat Intel".to_string()),
-                    (NavTab::Schedules, "> Watchers & Schedules".to_string()),
+                    (NavTab::Firewall, "Firewall (UFW)".to_string()),
+                    (NavTab::Yara, "YARA Threat Intel".to_string()),
+                    (NavTab::Schedules, "Watchers & Schedules".to_string()),
+                    (NavTab::Integrity, "File Integrity".to_string()),
                 ];
 
                 for (tab_id, label) in nav_items {
                     let selected = self.tab == tab_id;
                     let text = if selected {
-                        RichText::new(label).strong().color(ACCENT_EMERALD)
+                        RichText::new(label).strong().color(accent_emerald())
                     } else {
-                        RichText::new(label).color(TEXT_PRIMARY)
+                        RichText::new(label).color(text_primary())
                     };
                     if ui.selectable_label(selected, text).clicked() {
                         self.tab = tab_id;
@@ -982,9 +1081,15 @@ impl eframe::App for SecCenterApp {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(10.0);
-                    if ui.button("> Refresh Telemetry").clicked() {
+                    if ui.button("Refresh Telemetry").clicked() {
                         self.refresh_all();
                         self.status_msg = "Telemetry refreshed.".into();
+                    }
+                    let light = LIGHT.load(Ordering::Relaxed);
+                    if ui.button(if light { "Dark mode" } else { "Light mode" }).clicked() {
+                        LIGHT.store(!light, Ordering::Relaxed);
+                        let _ = fs::write(self.paths.config_dir.join("theme"), if light { "dark" } else { "light" });
+                        ui.ctx().request_repaint();
                     }
                 });
             });
@@ -995,7 +1100,7 @@ impl eframe::App for SecCenterApp {
                     ui.spinner();
                     ui.ctx().request_repaint_after(Duration::from_millis(150));
                 }
-                ui.label(RichText::new(&self.status_msg).size(12.0).color(TEXT_MUTED));
+                ui.label(RichText::new(&self.status_msg).size(12.0).color(text_muted()));
             });
         });
 
@@ -1009,6 +1114,7 @@ impl eframe::App for SecCenterApp {
                     NavTab::Firewall => self.render_firewall(ui),
                     NavTab::Yara => self.render_yara(ui),
                     NavTab::Schedules => self.render_schedules(ui),
+                    NavTab::Integrity => self.render_integrity(ui),
                 }
             });
         });

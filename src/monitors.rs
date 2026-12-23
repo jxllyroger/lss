@@ -49,6 +49,17 @@ fn log_as_user(user_arg: &str, level: &str, category: &str, msg: &str) -> Result
     Ok(())
 }
 
+pub fn run_integrity_check(user: &str) -> Result<()> {
+    let changes = crate::hostguard::integrity_check(
+        crate::hostguard::INTEGRITY_LIST.as_ref(),
+        crate::hostguard::INTEGRITY_DB.as_ref(),
+    )?;
+    for change in changes {
+        log_as_user(user, "ALERT", "INTEGRITY", &change)?;
+    }
+    Ok(())
+}
+
 pub fn run_system_update_check(user: &str) -> Result<()> {
     let targets = resolve_target_users(user)?;
 
