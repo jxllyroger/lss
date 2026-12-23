@@ -53,18 +53,35 @@ enum Commands {
         apply: bool,
     },
     /// [Root] Check system updates and trigger user CVE check
-    SystemUpdateCheck { user: String },
+    SystemUpdateCheck {
+        #[arg(allow_hyphen_values = true)]
+        user: String,
+    },
     /// [Root] Run rkhunter and log warnings
-    RkhunterCheck { user: String },
+    RkhunterCheck {
+        #[arg(allow_hyphen_values = true)]
+        user: String,
+    },
     /// [Root] Scan journald for failed auth and UFW port-scan bursts
-    WatchLogs { user: String },
+    WatchLogs {
+        #[arg(allow_hyphen_values = true)]
+        user: String,
+    },
     /// [Root] Handle udev USB insertion event
-    UsbGuard { user: String, devpath: String },
+    UsbGuard {
+        #[arg(allow_hyphen_values = true)]
+        user: String,
+        devpath: String,
+    },
+    /// Internal: append one log line (root monitors run this as the target user)
+    #[command(hide = true)]
+    LogAppend { level: String, category: String, message: String },
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let paths = Paths::resolve()?;
+    // Root system units and udev have no $HOME, so only user commands resolve paths.
+    let paths = Paths::resolve();
 
     match cli.command.unwrap_or(Commands::Center { tab: "overview".into(), scan: None }) {
         Commands::Center { tab, scan } => {
@@ -80,38 +97,41 @@ fn main() -> anyhow::Result<()> {
                     _ => NavTab::Overview,
                 }
             };
-            ui::launch_center(paths, nav, scan)?;
+            ui::launch_center(paths?, nav, scan)?;
         }
-        Commands::Tray => tray::run_tray(paths)?,
-        Commands::DlGuard => guards::run_dl_guard(&paths)?,
+        Commands::Tray => tray::run_tray(paths?)?,
+        Commands::DlGuard => guards::run_dl_guard(&paths?)?,
         Commands::Scan { path, quarantine } => {
-            let rep = guards::scan_target(&paths, &path, quarantine)?;
+            let rep = guards::scan_target(&paths?, &path, quarantine)?;
             println!("Scanned {} file(s): {} threat(s) found.", rep.files_scanned, rep.hits.len());
             for h in rep.hits {
                 println!("  [{}] {} ({})", if h.quarantined { "QUARANTINED" } else { "DETECTED" }, h.path.display(), h.reasons.join(", "));
             }
         }
         Commands::Sweep => {
-            let hits = guards::run_sweep(&paths)?;
+            let hits = guards::run_sweep(&paths?)?;
             println!("Sweep complete ({hits} hit(s)).");
         }
         Commands::UpdateRules => {
-            let msg = yara_engine::update_feeds_and_compile(&paths)?;
+            let msg = yara_engine::update_feeds_and_compile(&paths?)?;
             println!("{msg}");
         }
-        Commands::PersistenceAlert => guards::run_persistence_alert(&paths)?,
+        Commands::PersistenceAlert => guards::run_persistence_alert(&paths?)?,
         Commands::CveCheck { alert } => {
-            let res = guards::run_cve_check(&paths, alert)?;
+            let res = guards::run_cve_check(&paths?, alert)?;
             println!("{res}");
         }
         Commands::SelfUpdate { apply } => {
-            let res = guards::run_self_update(&paths, apply)?;
+            let res = guards::run_self_update(&paths?, apply)?;
             println!("{res}");
         }
         Commands::SystemUpdateCheck { user } => monitors::run_system_update_check(&user)?,
         Commands::RkhunterCheck { user } => monitors::run_rkhunter_check(&user)?,
         Commands::WatchLogs { user } => monitors::run_watch_logs(&user)?,
         Commands::UsbGuard { user, devpath } => monitors::run_usb_guard(&user, &devpath)?,
+        Commands::LogAppend { level, category, message } => {
+            config::append_log(&paths?.log_file, &level, &category, &message)?
+        }
     }
     Ok(())
 }

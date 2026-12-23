@@ -25,7 +25,8 @@ rm -rf /etc/linux-sec-suite
 rm -f /usr/local/bin/lss
 rm -f "$TARGET_HOME/.config/systemd/user"/{dl-guard.*,notify-fail@.service,persistence-guard.*,yara-update.*,yara-sweep.*,lss-tray.service}
 rm -rf "$TARGET_HOME/.config/linux-sec-suite"
-rm -f "$TARGET_HOME/.local/share/applications/sec-center.desktop"
+rm -f "$TARGET_HOME/.local/share/applications"/{sec-center,lss-scan}.desktop
+rm -f /usr/share/icons/hicolor/128x128/apps/linux-sec-suite.png
 
 udevadm control --reload-rules
 systemctl daemon-reload

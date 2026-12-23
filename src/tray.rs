@@ -3,7 +3,7 @@ use crate::config::{send_notification, Paths};
 use anyhow::Result;
 use ksni::blocking::TrayMethods;
 use ksni::{MenuItem, Status, ToolTip};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -22,7 +22,7 @@ impl ksni::Tray for LssTray {
     }
 
     fn status(&self) -> Status {
-        if *self.unread_count.lock().unwrap() > 0 { Status::NeedsAttention } else { Status::Passive }
+        if *self.unread_count.lock().unwrap() > 0 { Status::NeedsAttention } else { Status::Active }
     }
 
     fn title(&self) -> String { "Linux Security Suite".into() }
@@ -111,7 +111,12 @@ pub fn run_tray(paths: Paths) -> Result<()> {
 
     // Try registering immediately if a native StatusNotifierWatcher (KDE/Waybar/Xfce) is active
     let mut handle = spawn_tray_instance(&unread_count, &latest_summary, &paths);
-    let mut snix_child: Option<Child> = None;
+    // No native watcher (Openbox and friends): bridge through snixembed and keep it
+    // running, so the icon is there all the time and not only during alerts.
+    if handle.is_none() && Command::new("snixembed").spawn().is_ok() {
+        thread::sleep(Duration::from_millis(500));
+        handle = spawn_tray_instance(&unread_count, &latest_summary, &paths);
+    }
 
     loop {
         let ack = read_ack_offset(&paths);
@@ -127,18 +132,8 @@ pub fn run_tray(paths: Paths) -> Result<()> {
         };
         *latest_summary.lock().unwrap() = top_msg.clone();
 
-        if new_count > 0 && handle.is_none() {
-            if let Ok(child) = Command::new("snixembed").spawn() {
-                snix_child = Some(child);
-                thread::sleep(Duration::from_millis(500));
-                handle = spawn_tray_instance(&unread_count, &latest_summary, &paths);
-            }
-        } else if new_count == 0 && snix_child.is_some() {
-            handle = None;
-            if let Some(mut child) = snix_child.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+        if handle.is_none() {
+            handle = spawn_tray_instance(&unread_count, &latest_summary, &paths);
         }
 
         if new_count != prev_count {

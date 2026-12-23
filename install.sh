@@ -28,37 +28,32 @@ fi
 
 echo "[2/6] Building & installing /usr/local/bin/lss..."
 BIN_CANDIDATE=""
-for p in "${CARGO_TARGET_DIR:-}/release/lss" "/tmp/lss-target/release/lss" "$SUITE_DIR/target/release/lss"; do
-    if [[ -x "$p" ]]; then
-        BIN_CANDIDATE="$p"
-        break
-    fi
-done
+CARGO=""
+if [[ -x "$TARGET_HOME/.cargo/bin/cargo" ]]; then
+    CARGO="$TARGET_HOME/.cargo/bin/cargo"
+elif command -v cargo >/dev/null 2>&1; then
+    CARGO="$(command -v cargo)"
+fi
 
-if [[ -z "$BIN_CANDIDATE" ]]; then
-    ARCH=$(uname -m)
+# Build this checkout whenever possible, so local changes are what gets installed.
+if [[ -n "$CARGO" ]]; then
+    sudo -u "$TARGET_USER" -H env PATH="$(dirname "$CARGO"):/usr/bin:/bin" CARGO_TARGET_DIR="$SUITE_DIR/target" \
+        "$CARGO" build --release --manifest-path "$SUITE_DIR/Cargo.toml"
+    BIN_CANDIDATE="$SUITE_DIR/target/release/lss"
+elif [[ $(uname -m) == "x86_64" ]] && command -v curl >/dev/null 2>&1; then
     VER=$(tr -d "[:space:]" < "$SUITE_DIR/VERSION")
-    if [[ "$ARCH" == "x86_64" ]] && command -v curl >/dev/null 2>&1; then
-        DL_DIR="/tmp/lss-release-$TARGET_USER"
-        mkdir -p "$DL_DIR"
-        REL_URL="https://github.com/jxllyroger/lss/releases/download/v${VER}/lss-linux-x86_64"
-        if curl -fsSL "$REL_URL" -o "$DL_DIR/lss-linux-x86_64" && curl -fsSL "${REL_URL}.sha256" -o "$DL_DIR/lss-linux-x86_64.sha256"; then
-            if (cd "$DL_DIR" && sha256sum -c lss-linux-x86_64.sha256 >/dev/null 2>&1); then
-                BIN_CANDIDATE="$DL_DIR/lss-linux-x86_64"
-                echo "Verified pre-built v${VER} release binary."
-            fi
-        fi
+    DL_DIR=$(mktemp -d)
+    REL_URL="https://github.com/jxllyroger/lss/releases/download/v${VER}/lss-linux-x86_64"
+    if curl -fsSL "$REL_URL" -o "$DL_DIR/lss-linux-x86_64" && curl -fsSL "${REL_URL}.sha256" -o "$DL_DIR/lss-linux-x86_64.sha256" \
+        && (cd "$DL_DIR" && sha256sum -c lss-linux-x86_64.sha256 >/dev/null 2>&1); then
+        BIN_CANDIDATE="$DL_DIR/lss-linux-x86_64"
+        echo "Verified pre-built v${VER} release binary."
     fi
 fi
 
 if [[ -z "$BIN_CANDIDATE" ]]; then
-    if ! sudo -u "$TARGET_USER" command -v cargo >/dev/null 2>&1; then
-        echo "Error: Pre-built binary unavailable for $(uname -m) and cargo is not installed."
-        exit 1
-    fi
-    BUILD_DIR="/tmp/lss-build-$TARGET_USER"
-    sudo -u "$TARGET_USER" CARGO_TARGET_DIR="$BUILD_DIR" cargo build --release --manifest-path "$SUITE_DIR/Cargo.toml"
-    BIN_CANDIDATE="$BUILD_DIR/release/lss"
+    echo "Error: no pre-built binary for $(uname -m) and cargo is not installed."
+    exit 1
 fi
 
 install -m 755 "$BIN_CANDIDATE" /usr/local/bin/lss
@@ -119,6 +114,7 @@ USER_UID=$(id -u "$TARGET_USER")
 sudo -u "$TARGET_USER" XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user daemon-reload
 sudo -u "$TARGET_USER" XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user enable --now \
     dl-guard.path persistence-guard.path yara-update.timer yara-sweep.timer lss-tray.service
+sudo -u "$TARGET_USER" XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user restart lss-tray.service
 
 echo ""
 echo "Installation complete! (Linux Security Suite v$(cat "$SUITE_DIR/VERSION"))"

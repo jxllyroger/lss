@@ -81,12 +81,10 @@ pub fn update_feeds_and_compile(paths: &Paths) -> Result<String> {
         fs::write(&paths.sources_file, format!("{DEFAULT_YARA_FEED}\n"))?;
     }
 
-    // Clear old feed files
-    if paths.yara_feeds_dir.exists() {
-        for entry in fs::read_dir(&paths.yara_feeds_dir)?.flatten() {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
+    // Download into a staging directory so a failed fetch keeps the old feeds.
+    let staging = paths.yara_dir.join("feeds.new");
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging)?;
 
     let raw_sources = fs::read_to_string(&paths.sources_file)?;
     let mut idx = 0usize;
@@ -123,7 +121,7 @@ pub fn update_feeds_and_compile(paths: &Paths) -> Result<String> {
             .as_reader()
             .read_to_end(&mut bytes)?;
 
-        let out_yar = paths.yara_feeds_dir.join(format!("feed_{idx}.yar"));
+        let out_yar = staging.join(format!("feed_{idx}.yar"));
         if bytes.starts_with(b"PK\x03\x04") {
             let cursor = std::io::Cursor::new(bytes);
             let mut archive = zip::ZipArchive::new(cursor)?;
@@ -141,6 +139,9 @@ pub fn update_feeds_and_compile(paths: &Paths) -> Result<String> {
             fs::write(&out_yar, bytes)?;
         }
     }
+
+    let _ = fs::remove_dir_all(&paths.yara_feeds_dir);
+    fs::rename(&staging, &paths.yara_feeds_dir)?;
 
     let compiled = compile_all_rules(paths)?;
     let hash_count = update_hash_feed(paths);

@@ -40,6 +40,7 @@ pub enum NavTab {
 enum BgMsg {
     Status(String),
     UfwRules(String),
+    ReloadUfw,
     ScanDone(Result<ScanReport, String>),
     RefreshAll,
 }
@@ -120,6 +121,7 @@ impl SecCenterApp {
             watched_paths_buf: String::new(),
         };
         app.refresh_all();
+        app.load_editors();
         if let Some(target) = initial_scan {
             app.start_scan(target);
         }
@@ -200,7 +202,9 @@ impl SecCenterApp {
                 None
             })
             .collect();
+    }
 
+    fn load_editors(&mut self) {
         self.yara_sources_buf = fs::read_to_string(&self.paths.sources_file).unwrap_or_else(|_| format!("{DEFAULT_YARA_FEED}\n"));
         self.local_yar_buf = fs::read_to_string(&self.paths.local_yar).unwrap_or_default();
         self.yara_lint_msg = Some(validate_yar_source(&self.local_yar_buf).map_err(|e| e.to_string()));
@@ -679,6 +683,8 @@ impl SecCenterApp {
             cmd.args(&args);
             let _ = cmd.status();
             let _ = tx.send(BgMsg::Status(done_msg.into()));
+            // Rule numbers shift after every change; never leave a stale list on screen.
+            let _ = tx.send(BgMsg::ReloadUfw);
         });
     }
 
@@ -866,6 +872,7 @@ impl SecCenterApp {
                 );
                 let _ = fs::write(&self.paths.sweep_timer_unit, unit);
                 let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
+                let _ = Command::new("systemctl").args(["--user", "restart", "yara-sweep.timer"]).status();
                 self.status_msg = format!("Sweep schedule updated to {label}.");
             }
         });
@@ -915,6 +922,7 @@ impl eframe::App for SecCenterApp {
                     self.busy = false;
                     self.scanning_active = false;
                 }
+                BgMsg::ReloadUfw => self.load_ufw(),
                 BgMsg::UfwRules(rules) => {
                     self.ufw_output = rules;
                 }
