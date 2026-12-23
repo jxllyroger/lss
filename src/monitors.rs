@@ -1,9 +1,9 @@
-use crate::config::{append_log, Paths, RAW_VERSION_URL};
+use crate::config::{Paths, RAW_VERSION_URL};
 use anyhow::{anyhow, Result};
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::chown;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -33,11 +33,29 @@ fn resolve_target_users(user_arg: &str) -> Result<Vec<(String, PathBuf, u32, u32
     Ok(targets)
 }
 
+// The log lives in the user's home, so write it with the user's own rights.
+// Writing or chown-ing it as root would follow a planted symlink to any file.
 fn log_as_user(user_arg: &str, level: &str, category: &str, msg: &str) -> Result<()> {
+    let exe = std::env::current_exe()?;
     for (_uname, home, uid, gid) in resolve_target_users(user_arg)? {
-        let paths = Paths::for_home(&home)?;
-        append_log(&paths.log_file, level, category, msg)?;
-        let _ = chown(&paths.log_file, Some(uid), Some(gid));
+        Command::new(&exe)
+            .args(["log-append", "--", level, category, msg])
+            .env("HOME", &home)
+            .current_dir("/")
+            .uid(uid)
+            .gid(gid)
+            .status()?;
+    }
+    Ok(())
+}
+
+pub fn run_integrity_check(user: &str) -> Result<()> {
+    let changes = crate::hostguard::integrity_check(
+        crate::hostguard::INTEGRITY_LIST.as_ref(),
+        crate::hostguard::INTEGRITY_DB.as_ref(),
+    )?;
+    for change in changes {
+        log_as_user(user, "ALERT", "INTEGRITY", &change)?;
     }
     Ok(())
 }
@@ -80,7 +98,7 @@ pub fn run_system_update_check(user: &str) -> Result<()> {
                     if let Ok(local_ver) = fs::read_to_string(paths.config_dir.join("VERSION")) {
                         let local_ver = local_ver.trim();
                         if !remote_ver.is_empty() && crate::guards::is_newer_version(remote_ver, local_ver) {
-                            let tag = format!("LSS-UPDATE ({local_ver} -> {remote_ver})");
+                            let tag = format!("LSS-UPDATE({local_ver}->{remote_ver})");
                             let existing = fs::read_to_string(&paths.log_file).unwrap_or_default();
                             if !existing.contains(&tag) {
                                 let _ = log_as_user(uname, "WARN", &tag, "New Linux Security Suite release available");

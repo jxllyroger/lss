@@ -42,12 +42,12 @@ pub fn write_ack_offset(paths: &Paths, offset: u64) {
 }
 
 pub fn parse_log_alerts(paths: &Paths, from_offset: u64) -> (Vec<AlertItem>, u64) {
-    let Ok(raw) = fs::read_to_string(&paths.log_file) else {
+    let Ok(raw) = fs::read(&paths.log_file) else {
         return (Vec::new(), from_offset);
     };
     let total_len = raw.len() as u64;
     let start = if total_len < from_offset { 0 } else { from_offset as usize };
-    let slice = &raw[start.min(raw.len())..];
+    let slice = String::from_utf8_lossy(&raw[start.min(raw.len())..]);
 
     let mut items = Vec::new();
     for line in slice.lines() {
@@ -120,7 +120,13 @@ pub fn list_quarantined(paths: &Paths) -> Vec<QuarantinedFile> {
 
 pub fn restore_quarantined(paths: &Paths, item: &QuarantinedFile) -> Result<()> {
     let clean_name = item.name.splitn(3, '_').nth(2).unwrap_or(&item.name);
-    let dest = paths.downloads.join(format!("restored_{clean_name}"));
+    fs::create_dir_all(&paths.downloads)?;
+    let mut dest = paths.downloads.join(format!("restored_{clean_name}"));
+    let mut n = 1;
+    while dest.exists() {
+        dest = paths.downloads.join(format!("restored{n}_{clean_name}"));
+        n += 1;
+    }
     fs::set_permissions(&item.path, fs::Permissions::from_mode(0o644))?;
     fs::rename(&item.path, dest)?;
     Ok(())

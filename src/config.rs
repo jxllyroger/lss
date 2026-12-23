@@ -92,7 +92,9 @@ pub fn append_log(log_path: &Path, level: &str, category: &str, message: &str) -
     }
     let ts = Local::now().to_rfc3339();
     let mut f = OpenOptions::new().create(true).append(true).open(log_path)?;
-    writeln!(f, "[{ts}] {level} {category} {message}")?;
+    // File names and device strings are untrusted: a newline would forge a log line.
+    let clean = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    writeln!(f, "[{ts}] {} {} {}", clean(level), clean(category), clean(message))?;
     Ok(())
 }
 

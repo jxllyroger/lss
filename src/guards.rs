@@ -37,16 +37,18 @@ pub fn run_dl_guard(paths: &Paths) -> Result<()> {
         if fname.ends_with(".part") || fname.ends_with(".crdownload") || fname.ends_with(".tmp") { continue; }
 
         let Ok(meta) = fs::metadata(&path) else { continue; };
-        let Ok(data) = fs::read(&path) else { continue; };
+        // Hash in chunks so a huge download is never loaded into memory whole.
+        let Ok(mut file) = fs::File::open(&path) else { continue; };
         let mut hasher = Sha256::new();
-        hasher.update(&data);
+        if std::io::copy(&mut file, &mut hasher).is_err() { continue; }
         let sha = format!("{:x}-{}:{}", hasher.finalize(), meta.len(), meta.mtime());
         if seen.contains(&sha) { continue; }
 
-        seen.insert(sha.clone());
-        if let Ok(mut cf) = fs::OpenOptions::new().create(true).append(true).open(&paths.sha_cache_file) {
-            let _ = writeln!(cf, "{sha}  {}", path.display());
-        }
+        let oversized = meta.len() > 250 * 1_048_576;
+        let limit = if oversized { 4096 } else { u64::MAX };
+        let mut data = Vec::new();
+        let Ok(file) = fs::File::open(&path) else { continue; };
+        if file.take(limit).read_to_end(&mut data).is_err() { continue; }
 
         let mime = infer::get(&data).map(|t| t.mime_type()).unwrap_or("application/octet-stream");
         let hash_db = load_hash_db(paths);
@@ -55,23 +57,34 @@ pub fn run_dl_guard(paths: &Paths) -> Result<()> {
         if hash_db.contains(raw_sha) {
             hits.push("MalwareBazaar.SHA256".to_string());
         }
-        hits.extend(scan_bytes(&rules, &data));
-        if hits.is_empty() && (meta.len() / 1_048_576) <= 250 {
-            hits = scan_archive_bytes(&rules, &data, mime, fname);
+        if oversized {
+            let _ = append_log(&paths.log_file, "WARN", "UNSCANNED", &format!("FILE={fname} is over 250 MB (hash check only)"));
+        } else {
+            hits.extend(scan_bytes(&rules, &data));
+            if hits.is_empty() {
+                hits = scan_archive_bytes(&rules, &data, mime, fname);
+            }
         }
 
         if !hits.is_empty() {
-            let hit_str = hits.join(", ");
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o000));
-            let stamp = Local::now().format("%Y%m%d_%H%M%S");
-            let _ = fs::rename(&path, paths.quarantine_dir.join(format!("{stamp}_{fname}")));
-            let _ = append_log(&paths.log_file, "QUARANTINED", &format!("YARA=({hit_str})"), &format!("FILE={fname} MIME={mime}"));
-            send_notification("Download Guard: Quarantined!", &format!("{fname}\n{hit_str}"), true);
+            let hit_str = hits.join(",");
+            let (level, title) = match quarantine_path(paths, &path) {
+                Ok(()) => ("QUARANTINED", "Download Guard: Quarantined!"),
+                Err(_) => ("ALERT", "Download Guard: Threat NOT quarantined"),
+            };
+            let _ = append_log(&paths.log_file, level, &format!("YARA=({hit_str})"), &format!("FILE={fname} MIME={mime}"));
+            send_notification(title, &format!("{fname}\n{hit_str}"), true);
         } else if is_executable_payload(&data, mime, fname) {
             let _ = fs::set_permissions(&path, fs::Permissions::from_mode(meta.mode() & !0o111));
             let _ = append_log(&paths.log_file, "WARN", "EXEC", &format!("FILE={fname} MIME={mime} (-x stripped)"));
             send_notification("Download Guard: Executable", &format!("{fname} (-x stripped)"), false);
         }
+
+        // Recorded only after handling, so an interrupted scan is retried.
+        if let Ok(mut cf) = fs::OpenOptions::new().create(true).append(true).open(&paths.sha_cache_file) {
+            let _ = writeln!(cf, "{sha}  {}", path.display());
+        }
+        seen.insert(sha);
     }
     Ok(())
 }
@@ -343,10 +356,25 @@ pub struct ScanReport {
 pub fn quarantine_path(paths: &Paths, path: &Path) -> Result<()> {
     paths.ensure_user_dirs()?;
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("threat.bin");
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o000));
-    let stamp = Local::now().format("%Y%m%d_%H%M%S");
-    let dest = paths.quarantine_dir.join(format!("{stamp}_{fname}"));
-    fs::rename(path, dest)?;
+    let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let mut dest = paths.quarantine_dir.join(format!("{stamp}_{fname}"));
+    let mut n = 1;
+    while dest.exists() {
+        dest = paths.quarantine_dir.join(format!("{stamp}-{n}_{fname}"));
+        n += 1;
+    }
+    let is_link = fs::symlink_metadata(path)?.file_type().is_symlink();
+    if fs::rename(path, &dest).is_err() {
+        // rename() cannot cross filesystems (/tmp, /media): copy, then remove.
+        fs::copy(path, &dest)?;
+        if let Err(e) = fs::remove_file(path) {
+            let _ = fs::remove_file(&dest);
+            return Err(e.into());
+        }
+    }
+    if !is_link {
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o000))?;
+    }
     Ok(())
 }
 
@@ -409,7 +437,7 @@ pub fn scan_target_with_progress(
 
         if !reasons.is_empty() {
             let mut quarantined = false;
-            let hit_str = reasons.join(", ");
+            let hit_str = reasons.join(",");
             if auto_quarantine && quarantine_path(paths, p).is_ok() {
                 quarantined = true;
                 let _ = append_log(&paths.log_file, "QUARANTINED", &format!("SCAN=({hit_str})"), &format!("FILE={}", p.display()));
